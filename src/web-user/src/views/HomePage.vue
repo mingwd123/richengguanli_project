@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
+import { useTeamsStore } from '../stores/teams'
 import CountdownPill from '../components/CountdownPill.vue'
 import { formatTime, countdown, isOverdue, groupByTaskState, getDisplayTimezone, formatProgressPercent } from '../utils/helpers'
 import { aiSuggestionActionState, buildAiReorderDraft, type AiReorderDraft } from '../utils/aiArrangeDraft'
@@ -29,6 +30,7 @@ import {
 } from 'lucide-vue-next'
 
 const store = useAppStore()
+const teams = useTeamsStore()
 const router = useRouter()
 const nowTs = ref(Date.now())
 let nowTimer = 0
@@ -48,6 +50,16 @@ const TIMELINE_LIMIT = 12
 const fatigueSummary = computed(() => store.fatigueDaily)
 const fatigueSurveyPending = computed(() => Boolean(store.fatigueSurveyToday?.pending))
 const fatigueNeedsAlertAction = computed(() => Number(fatigueSummary.value?.predictedScore || 0) >= 70 || Number(fatigueSummary.value?.actualLoadScore || 0) >= 70)
+// 统一口径：上限 = 100 分，"占上限百分比"即分数本身；点值只在需要时按当日容量折算成分。
+const predictedPercent = computed(() => Math.min(100, Math.max(0, Math.round(Number(fatigueSummary.value?.predictedScore || 0)))))
+const completedScoreValue = computed(() => Math.round(Number(fatigueSummary.value?.actualLoadScore || 0)))
+const fatigueCapacity = computed(() => Number(fatigueSummary.value?.capacity75 || store.fatigueProfile?.capacity75 || 0))
+
+function loadToScore(load: number | undefined | null) {
+  const value = Number(load || 0)
+  if (fatigueCapacity.value <= 0) return 0
+  return Math.round((value * 75) / fatigueCapacity.value)
+}
 const fatigueStateLabel = computed(() => {
   const labels: Record<string, string> = {
     comfortable: '舒适',
@@ -423,7 +435,7 @@ function openSchedules() {
         <div><span>待办日程</span><strong>{{ store.pendingScheduleCount }}</strong></div>
         <button class="stat-link" title="查看个人日程" @click="router.push('/schedules')"><ArrowRight :size="16" /></button>
       </article>
-      <article class="stat-card">
+      <article v-if="teams.enabled" class="stat-card">
         <span class="stat-icon task"><UsersRound :size="19" /></span>
         <div><span>团队任务</span><strong>{{ store.activeTaskCount }}</strong></div>
         <button class="stat-link" title="查看团队任务" @click="router.push('/tasks')"><ArrowRight :size="16" /></button>
@@ -435,7 +447,7 @@ function openSchedules() {
       </article>
       <article class="stat-card fatigue-stat-card">
         <span class="stat-icon fatigue"><BatteryMedium :size="19" /></span>
-        <div><span>个人预计负荷</span><strong>{{ fatigueSummary?.predictedScore ?? '--' }}</strong><small>{{ fatigueStateLabel }} · {{ fatigueSummary?.plannedLoad ?? 0 }} / {{ fatigueSummary?.capacity75 ?? store.fatigueProfile?.capacity75 ?? 18 }}</small></div>
+        <div><span>个人预计负荷</span><strong>{{ fatigueSummary?.predictedScore ?? '--' }}</strong><small>{{ fatigueStateLabel }} · 占上限 {{ predictedPercent }}%</small></div>
         <button class="stat-link" :title="fatigueSurveyPending ? '填写疲劳调查' : '查看疲劳调查'" @click="openFatigueSurvey"><ArrowRight :size="16" /></button>
       </article>
     </div>
@@ -445,7 +457,7 @@ function openSchedules() {
       <div class="home-fatigue-copy">
         <strong>{{ fatigueSurveyPending ? '今天的实际疲劳还没有记录' : '个人日程负荷摘要' }}</strong>
         <span v-if="fatigueSurveyPending">完成一项个人日程后，记录你的真实感受可以帮助模型逐步校准。</span>
-        <span v-else>预计 {{ fatigueSummary?.predictedScore ?? 0 }} 分 · 个人完成 {{ fatigueSummary?.completedLoad ?? 0 }}<template v-if="fatigueSummary?.trackingEnabled"> · 团队完成 {{ fatigueSummary?.teamCompletedLoad ?? 0 }} · 合计 {{ fatigueSummary?.totalCompletedLoad ?? 0 }}</template> · {{ fatigueSummary?.modelStage === 'default' ? '默认模型' : fatigueSummary?.modelStage || '校准中' }}</span>
+        <span v-else>预计 {{ fatigueSummary?.predictedScore ?? 0 }} 分（占上限 {{ predictedPercent }}%）· 个人完成 {{ completedScoreValue }} 分<template v-if="fatigueSummary?.trackingEnabled"> · 团队完成 {{ loadToScore(fatigueSummary?.teamCompletedLoad) }} 分 · 合计 {{ loadToScore(fatigueSummary?.totalCompletedLoad) }} 分</template> · {{ fatigueSummary?.modelStage === 'default' ? '默认模型' : fatigueSummary?.modelStage || '校准中' }}</span>
       </div>
       <div class="home-fatigue-actions">
         <button v-if="fatigueNeedsAlertAction && !fatigueSurveyPending" class="plain-button" @click="suppressFatigueAlerts">今天不再提醒</button>
@@ -463,7 +475,7 @@ function openSchedules() {
           </button>
         </div>
         <p v-if="aiPlan" class="ai-plan-content">{{ aiPlan }}</p>
-        <p v-else class="ai-plan-placeholder">{{ aiLoadingPlan ? '正在整理今天的优先级...' : '生成一份结合日程与团队任务的今日建议' }}</p>
+        <p v-else class="ai-plan-placeholder">{{ aiLoadingPlan ? '正在整理今天的优先级...' : (teams.enabled ? '生成一份结合日程与团队任务的今日建议' : '生成一份今日建议') }}</p>
       </div>
       <ArrowRight v-if="!aiPlan && !aiLoadingPlan" class="ai-plan-arrow" :size="18" />
     </section>
@@ -584,7 +596,7 @@ function openSchedules() {
         <div class="section-head">
           <div class="section-title">
             <span class="section-icon"><CheckCircle2 :size="18" /></span>
-            <div><h2>今天要做</h2><p>个人日程与团队任务</p></div>
+            <div><h2>今天要做</h2><p>{{ teams.enabled ? '个人日程与团队任务' : '个人日程' }}</p></div>
           </div>
           <button class="plain-button section-more" @click="openSchedules">查看全部 <ArrowRight :size="15" /></button>
         </div>
@@ -636,34 +648,36 @@ function openSchedules() {
         </section>
         <div v-if="scheduleModules.length === 0" class="compact-empty"><CalendarDays :size="22" /><span>今天还没有个人日程</span></div>
 
-        <p class="content-caption team-caption">团队任务</p>
-        <section v-for="module in teamTaskModules" :key="`team-${module.name}`" class="home-module">
-          <div class="module-title" @click="toggleTeamModule(module.name)">
-            <button class="plain-button module-toggle">
-              <ChevronRight v-if="collapsedTeamModules.includes(module.name)" :size="15" />
-              <ChevronDown v-else :size="15" />
-              <span>{{ module.name }}</span>
-            </button>
-            <span>{{ module.items.length }} 项</span>
-          </div>
-          <template v-if="!collapsedTeamModules.includes(module.name)">
-            <article
-              v-for="task in module.items.slice(0, 3)"
-              :key="task.id"
-              :class="['task-card', { overdue: isOverdue(task) }]"
-              @click="goTask(task.id)"
-              :title="`${task.title}\n团队: ${task.teamName || ''}\n状态: ${task.assignStatus || task.status}\n截止: ${formatTime(task.deadlineTime || task.startTime)}\n${countdown(task.deadlineTime || task.startTime)}`"
-            >
-              <div>
-                <strong>{{ task.title }}</strong>
-                <small>{{ task.groupName || '团队任务' }} · {{ formatTime(task.deadlineTime || task.startTime) }}</small>
-              </div>
-              <CountdownPill :time="task.deadlineTime || task.startTime" :created-at="task.createdAt" :start-time="task.startTime" :deadline-time="task.deadlineTime" :remind-at="task.remindAt" />
-            </article>
-            <p v-if="module.items.length > 3" class="muted module-more">还有 {{ module.items.length - 3 }} 项团队任务</p>
-          </template>
-        </section>
-        <div v-if="teamTaskModules.length === 0" class="compact-empty"><UsersRound :size="22" /><span>暂时没有待处理的团队任务</span></div>
+        <template v-if="teams.enabled">
+          <p class="content-caption team-caption">团队任务</p>
+          <section v-for="module in teamTaskModules" :key="`team-${module.name}`" class="home-module">
+            <div class="module-title" @click="toggleTeamModule(module.name)">
+              <button class="plain-button module-toggle">
+                <ChevronRight v-if="collapsedTeamModules.includes(module.name)" :size="15" />
+                <ChevronDown v-else :size="15" />
+                <span>{{ module.name }}</span>
+              </button>
+              <span>{{ module.items.length }} 项</span>
+            </div>
+            <template v-if="!collapsedTeamModules.includes(module.name)">
+              <article
+                v-for="task in module.items.slice(0, 3)"
+                :key="task.id"
+                :class="['task-card', { overdue: isOverdue(task) }]"
+                @click="goTask(task.id)"
+                :title="`${task.title}\n团队: ${task.teamName || ''}\n状态: ${task.assignStatus || task.status}\n截止: ${formatTime(task.deadlineTime || task.startTime)}\n${countdown(task.deadlineTime || task.startTime)}`"
+              >
+                <div>
+                  <strong>{{ task.title }}</strong>
+                  <small>{{ task.groupName || '团队任务' }} · {{ formatTime(task.deadlineTime || task.startTime) }}</small>
+                </div>
+                <CountdownPill :time="task.deadlineTime || task.startTime" :created-at="task.createdAt" :start-time="task.startTime" :deadline-time="task.deadlineTime" :remind-at="task.remindAt" />
+              </article>
+              <p v-if="module.items.length > 3" class="muted module-more">还有 {{ module.items.length - 3 }} 项团队任务</p>
+            </template>
+          </section>
+          <div v-if="teamTaskModules.length === 0" class="compact-empty"><UsersRound :size="22" /><span>暂时没有待处理的团队任务</span></div>
+        </template>
       </section>
 
       <aside class="timeline-panel">

@@ -29,6 +29,7 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -46,6 +47,8 @@ public class FatigueService {
     private static final Logger log = LoggerFactory.getLogger(FatigueService.class);
     private static final int DEFAULT_SURVEY_HOUR = 21;
     private static final int DEFAULT_SURVEY_MINUTE = 30;
+    /** 调查补填窗口：调查日当晚 21:30 起算的小时数（阶段 2 由 48 放宽到 72）。 */
+    private static final int SURVEY_SUBMIT_WINDOW_HOURS = 72;
     private static final int MAX_HISTORY_RANGE_DAYS = 366;
     private static final Set<String> STRONG_FACTOR_TAGS = Set.of("身体不适", "存在未记录任务");
     private static final String DISCLAIMER = "疲劳结果仅用于个人日程规划参考，不构成医疗诊断或健康建议。";
@@ -193,6 +196,56 @@ public class FatigueService {
         return trackingEnabled(profileRow(userId));
     }
 
+    /**
+     * 时长先验（阶段 3 / F5）：未选疲劳等级时按"参考时长表"推断一个等级。
+     * 参考时长：≤15 分钟→1 级，≤30→2 级，≤60→3 级，≤120→4 级，>120→5 级。
+     * 推断结果只用于估算展示与计划负荷，默认不写入学习计数（见 dailyResult）。
+     */
+    public int inferLevelFromMinutes(Integer minutes) {
+        if (minutes == null || minutes <= 0) return 3;
+        if (minutes <= 15) return 1;
+        if (minutes <= 30) return 2;
+        if (minutes <= 60) return 3;
+        if (minutes <= 120) return 4;
+        return 5;
+    }
+
+    /** 参考时长表，供说明文案与前端提示复用。 */
+    public List<Map<String, Object>> durationReferenceTable() {
+        return List.of(
+                Map.of("level", 1, "minutes", 15),
+                Map.of("level", 2, "minutes", 30),
+                Map.of("level", 3, "minutes", 60),
+                Map.of("level", 4, "minutes", 120),
+                Map.of("level", 5, "minutes", 0));
+    }
+
+    /**
+     * 冷启动（阶段 3 / F6）：首次开启疲劳追踪时的精力水平自评 → 容量初值。
+     * 只在"尚未产生任何有效调查样本"时允许设置，之后由模型接管，避免与校准互相打架。
+     */
+    @Transactional
+    public Map<String, Object> setInitialCapacity(long userId, String level) {
+        ensureProfile(userId);
+        Map<String, Object> profile = profileRow(userId);
+        BigDecimal capacity = switch (String.valueOf(level)) {
+            case "low" -> BigDecimal.valueOf(12);
+            case "high" -> BigDecimal.valueOf(26);
+            case "normal" -> DEFAULT_CAPACITY;
+            default -> throw new BusinessException(400, "level must be one of low, normal, high");
+        };
+        if (number(profile.get("validSurveyDays"), 0) > 0) {
+            throw new BusinessException(400, "initial capacity can only be set before the first eligible survey");
+        }
+        if (boolValue(profile.get("capacityLocked"), false)) {
+            throw new BusinessException(400, "capacity is locked");
+        }
+        jdbc.update("update user_fatigue_profile set capacity_75=?,initial_capacity_source='self_report',data_revision=data_revision+1,updated_at=utc_timestamp() where user_id=?",
+                capacity, userId);
+        refreshPersistedSummaries(userId);
+        return profile(userId);
+    }
+
     /** 补录下限沿用现有疲劳数据保留期，不新增另一套保留期限。 */
     public int retentionDays() {
         return Math.max(30, retentionDays);
@@ -239,12 +292,12 @@ public class FatigueService {
         ensureProfile(userId);
         ZoneId zone = userZone(userId);
         Map<LocalDate, Map<String, Object>> byDate = new LinkedHashMap<>();
-        jdbc.query("select local_date localDate,timezone_snapshot timezone,planned_load plannedLoad,completed_load completedLoad,predicted_score predictedScore,pending_count pendingCount,completed_count completedCount,algorithm_version algorithmVersion,data_revision dataRevision from fatigue_daily_summary where user_id=? and local_date between ? and ? order by local_date desc",
+        jdbc.query("select local_date localDate,timezone_snapshot timezone,planned_load plannedLoad,completed_load completedLoad,predicted_score predictedScore,pending_count pendingCount,completed_count completedCount,algorithm_version algorithmVersion,data_revision dataRevision,capacity_snapshot capacitySnapshot from fatigue_daily_summary where user_id=? and local_date between ? and ? order by local_date desc",
                 rs -> {
                     Map<String, Object> row = summaryRow(rs);
                     byDate.put(rs.getDate("localDate").toLocalDate(), row);
                 }, userId, from, to);
-        jdbc.query("select local_date localDate,score,external_factor_level externalFactorLevel,external_factor_tags externalFactorTags,model_eligible modelEligible,ineligible_reason ineligibleReason,learning_weight learningWeight,submitted_at submittedAt,updated_at updatedAt from fatigue_survey where user_id=? and local_date between ? and ? order by local_date desc",
+        jdbc.query("select local_date localDate,score,external_factor_level externalFactorLevel,external_factor_tags externalFactorTags,model_eligible modelEligible,ineligible_reason ineligibleReason,learning_weight learningWeight,submitted_at submittedAt,updated_at updatedAt,capacity_before capacityBefore,capacity_after capacityAfter from fatigue_survey where user_id=? and local_date between ? and ? order by local_date desc",
                 rs -> {
                     LocalDate date = rs.getDate("localDate").toLocalDate();
                     Map<String, Object> row = byDate.computeIfAbsent(date, ignored -> emptyHistoryRow(date, zone));
@@ -256,13 +309,28 @@ public class FatigueService {
                     row.put("learningWeight", rs.getBigDecimal("learningWeight"));
                     row.put("submittedAt", iso(rs.getTimestamp("submittedAt")));
                     row.put("updatedAt", iso(rs.getTimestamp("updatedAt")));
+                    row.put("surveyCapacitySnapshot", rs.getBigDecimal("capacityAfter") == null
+                            ? rs.getBigDecimal("capacityBefore")
+                            : rs.getBigDecimal("capacityAfter"));
                 }, userId, from, to);
+        BigDecimal currentCapacity = decimal(profileRow(userId).get("capacity75"), DEFAULT_CAPACITY);
+        for (Map<String, Object> row : byDate.values()) {
+            // 折分优先用每日汇总的容量快照（阶段 3 起写入）；旧数据回退到调查快照，再回退当前容量。
+            Object summaryCapacity = row.remove("capacitySnapshot");
+            Object surveyCapacity = row.remove("surveyCapacitySnapshot");
+            BigDecimal snapshot = summaryCapacity != null
+                    ? decimal(summaryCapacity)
+                    : decimal(surveyCapacity, currentCapacity);
+            BigDecimal completedLoad = decimal(row.get("completedLoad"), BigDecimal.ZERO);
+            row.put("completedScore", scoreOfLoad(completedLoad, snapshot));
+        }
         List<Map<String, Object>> list = new ArrayList<>(byDate.values());
         list.sort(Comparator.comparing(item -> LocalDate.parse(String.valueOf(item.get("localDate"))), Comparator.reverseOrder()));
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("dateFrom", from.toString());
         result.put("dateTo", to.toString());
         result.put("timezone", zone.getId());
+        result.put("limitScore", FatigueModelCalibrator.LIMIT_SCORE);
         result.put("profile", profileResponse(profileRow(userId)));
         result.put("list", list);
         result.put("disclaimer", DISCLAIMER);
@@ -601,32 +669,41 @@ public class FatigueService {
         Map<String, Object> daily = daily(userId, localDate);
         BigDecimal completedLoad = decimal(daily.get("completedLoad"));
         Map<String, Integer> completedLevelCounts = levelCounts(daily.get("completedLevelCounts"));
+        // F3（阶段 2）：补填窗口由 48 小时放宽到 72 小时，减少"认真填了也不计入"的挫败。
         boolean delayed = Instant.now().isAfter(localDate.atTime(DEFAULT_SURVEY_HOUR, DEFAULT_SURVEY_MINUTE)
-                .atZone(zone).toInstant().plus(Duration.ofHours(48)));
+                .atZone(zone).toInstant().plus(Duration.ofHours(SURVEY_SUBMIT_WINDOW_HOURS)));
         boolean timezoneChanged = existing != null && "timezone_changed".equals(existing.get("ineligibleReason"));
         boolean strongFactor = externalLevel == 2 || tags.stream().anyMatch(STRONG_FACTOR_TAGS::contains);
+        // 每日进度记录的负荷已计入当天 completedLoad（见 dailyResult 的 progressContributors），
+        // 因此"当天有进度但未整项完成"的场景天然满足入模条件，无需额外分支。
         boolean eligible = completedLoad.signum() > 0 && !delayed && !timezoneChanged && !strongFactor;
         String ineligibleReason = null;
         if (completedLoad.signum() <= 0) ineligibleReason = "no_completed_personal_schedule";
-        else if (delayed) ineligibleReason = "submitted_after_48_hours";
+        else if (delayed) ineligibleReason = "submitted_after_window";
         else if (timezoneChanged) ineligibleReason = "timezone_changed";
         else if (strongFactor) ineligibleReason = "external_factor";
         BigDecimal learningWeight = eligible
                 ? (externalLevel == 1 ? BigDecimal.valueOf(.5) : BigDecimal.ONE)
                 : BigDecimal.ZERO;
+        // F9：自评分布长期集中（或连续 7 天完全相同）时信息量低，按半权重入模，避免带偏模型。
+        if (eligible && degradedSelfReport(userId)) {
+            learningWeight = learningWeight.multiply(BigDecimal.valueOf(.5));
+        }
+        // 时长快照（阶段 3）：当天已完成个人日程的预计投入时长合计，用于后续验证时长是否携带独立信息。
+        Integer durationMinutes = completedDurationMinutes(userId, localDate, zone);
         BigDecimal capacityBefore = decimal(profile.get("capacity75"), DEFAULT_CAPACITY);
         String tagsJson = json(tags);
         String weightsJson = json(weights(profile));
         String countsJson = json(completedLevelCounts);
 
-        String updateSql = "update fatigue_survey set timezone_snapshot=?,score=?,external_factor_level=?,external_factor_tags=?,completed_load_snapshot=?,weights_snapshot=?,capacity_before=?,capacity_after=null,model_eligible=?,ineligible_reason=?,learning_weight=?,completed_level_counts=?,algorithm_version=?,updated_at=utc_timestamp() where user_id=? and local_date=?";
+        String updateSql = "update fatigue_survey set timezone_snapshot=?,score=?,external_factor_level=?,external_factor_tags=?,completed_load_snapshot=?,weights_snapshot=?,capacity_before=?,capacity_after=null,model_eligible=?,ineligible_reason=?,learning_weight=?,completed_level_counts=?,duration_snapshot=?,algorithm_version=?,updated_at=utc_timestamp() where user_id=? and local_date=?";
         Object[] updateArgs = {zone.getId(), score, externalLevel, tagsJson, completedLoad, weightsJson, capacityBefore,
-                eligible, ineligibleReason, learningWeight, countsJson, ALGORITHM_VERSION, userId, localDate};
+                eligible, ineligibleReason, learningWeight, countsJson, durationMinutes, ALGORITHM_VERSION, userId, localDate};
         if (existing == null) {
             try {
-                jdbc.update("insert into fatigue_survey (user_id,local_date,timezone_snapshot,score,external_factor_level,external_factor_tags,completed_load_snapshot,weights_snapshot,capacity_before,model_eligible,ineligible_reason,learning_weight,completed_level_counts,algorithm_version) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                jdbc.update("insert into fatigue_survey (user_id,local_date,timezone_snapshot,score,external_factor_level,external_factor_tags,completed_load_snapshot,weights_snapshot,capacity_before,model_eligible,ineligible_reason,learning_weight,completed_level_counts,duration_snapshot,algorithm_version) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         userId, localDate, zone.getId(), score, externalLevel, tagsJson, completedLoad, weightsJson,
-                        capacityBefore, eligible, ineligibleReason, learningWeight, countsJson, ALGORITHM_VERSION);
+                        capacityBefore, eligible, ineligibleReason, learningWeight, countsJson, durationMinutes, ALGORITHM_VERSION);
             } catch (DataIntegrityViolationException concurrentInsert) {
                 jdbc.update(updateSql, updateArgs);
             }
@@ -819,6 +896,7 @@ public class FatigueService {
             if (createFatigueAlert(userId, date, "actual", actualScore, daily, profile, now)) created++;
             int planScore = (int) number(daily.get("predictedScore"), 0);
             if (createFatigueAlert(userId, date, "plan", planScore, daily, profile, now)) created++;
+            if (createStreakAlert(userId, date, daily, profile, now)) created++;
         }
         return created;
     }
@@ -853,9 +931,46 @@ public class FatigueService {
         return recalibrateModelInternal(userId);
     }
 
-    private Map<String, Object> recalibrateModelInternal(long userId) {
-        Map<String, Object> profile = profileRow(userId);
-        List<FatigueModelCalibrator.Sample> samples = jdbc.query(
+    /**
+     * F9：自评退化检测。近 30 条有效调查中同一分档占比超过 90%，或最近 7 条分数完全相同，
+     * 视为信息量过低（用户可能长期只点同一个值），后续样本按半权重入模并提示用户。
+     */
+    private boolean degradedSelfReport(long userId) {
+        List<Integer> scores = jdbc.queryForList(
+                "select score from fatigue_survey where user_id=? and model_eligible=true order by local_date desc limit 30",
+                Integer.class, userId);
+        if (scores.size() < 10) return false;
+        String band = thresholdBand(scores.get(0));
+        long sameBand = scores.stream().filter(score -> thresholdBand(score).equals(band)).count();
+        if (sameBand * 10 >= scores.size() * 9L) return true;
+        if (scores.size() >= 7) {
+            boolean identical = true;
+            for (int index = 1; index < 7; index++) {
+                if (!scores.get(index).equals(scores.get(0))) { identical = false; break; }
+            }
+            if (identical) return true;
+        }
+        return false;
+    }
+
+    /** 当天已完成个人日程的预计投入时长合计；全部未填时长时返回 null（避免把"没填"记成 0）。 */
+    private Integer completedDurationMinutes(long userId, LocalDate date, ZoneId zone) {
+        int total = 0;
+        boolean any = false;
+        for (Map<String, Object> schedule : schedulesForUser(userId)) {
+            if (!"completed".equals(String.valueOf(schedule.getOrDefault("status", "pending")))) continue;
+            if (!date.equals(scheduleCompletionDate(schedule, zone))) continue;
+            Object minutes = schedule.get("expectedMinutes");
+            if (minutes == null) continue;
+            total += number(minutes, 0);
+            any = true;
+        }
+        return any ? total : null;
+    }
+
+    /** 入模样本：仅取 model_eligible 且学习权重 > 0 的调查，校准与进度展示共用同一份口径。 */
+    private List<FatigueModelCalibrator.Sample> calibrationSamples(long userId) {
+        return jdbc.query(
                 "select local_date localDate,score,completed_load_snapshot completedLoad,learning_weight learningWeight,completed_level_counts completedLevelCounts from fatigue_survey where user_id=? and model_eligible=true and learning_weight>0 order by local_date",
                 (rs, i) -> new FatigueModelCalibrator.Sample(
                         rs.getDate("localDate").toLocalDate(),
@@ -864,6 +979,11 @@ public class FatigueService {
                         decimal(rs.getBigDecimal("learningWeight"), BigDecimal.ONE),
                         levelCountArray(rs.getString("completedLevelCounts"))),
                 userId);
+    }
+
+    private Map<String, Object> recalibrateModelInternal(long userId) {
+        Map<String, Object> profile = profileRow(userId);
+        List<FatigueModelCalibrator.Sample> samples = calibrationSamples(userId);
         Timestamp lastWeightCalibrated = timestamp(profile.get("lastWeightCalibratedAtRaw"));
         boolean weightFitDue = lastWeightCalibrated == null
                 || lastWeightCalibrated.toInstant().isBefore(Instant.now().minus(Duration.ofDays(7)));
@@ -883,13 +1003,16 @@ public class FatigueService {
                     entry.getValue(), userId, entry.getKey());
         }
         Instant now = Instant.now();
-        Timestamp lastCalibrated = learningEnabled && samples.size() >= 7 ? Timestamp.from(now) : null;
+        // 门槛统一取自算法类的访问器：阶段 2 下调后此处自动跟随，避免两处写死不一致。
+        Timestamp lastCalibrated = learningEnabled && samples.size() >= FatigueModelCalibrator.minCapacityDays()
+                ? Timestamp.from(now)
+                : null;
         boolean weightsChanged = !sameWeights(currentWeights, calibrated.weights());
         boolean coefficientsChanged = weightsChanged
                 || decimal(profile.get("capacity75"), DEFAULT_CAPACITY).compareTo(calibrated.capacity()) != 0;
         Timestamp nextWeightCalibrated = lastWeightCalibrated;
         if (calibrated.weightsAdjusted()) nextWeightCalibrated = Timestamp.from(now);
-        else if (weightsChanged && samples.size() < 30) nextWeightCalibrated = null;
+        else if (weightsChanged && samples.size() < FatigueModelCalibrator.minWeightDays()) nextWeightCalibrated = null;
         jdbc.update("update user_fatigue_profile set level_1_weight=?,level_2_weight=?,level_3_weight=?,level_4_weight=?,level_5_weight=?,capacity_75=?,model_stage=?,valid_survey_days=?,algorithm_version=?,last_calibrated_at=?,last_weight_calibrated_at=?,data_revision=data_revision+1,updated_at=utc_timestamp() where user_id=?",
                 calibrated.weights().get(1), calibrated.weights().get(2), calibrated.weights().get(3),
                 calibrated.weights().get(4), calibrated.weights().get(5), calibrated.capacity(),
@@ -933,7 +1056,11 @@ public class FatigueService {
                     int completedLevel = (int) number(schedule.get("completedFatigueLevel"), number(schedule.get("fatigueLevel"), 3));
                     BigDecimal completedWeight = decimal(schedule.get("completedFatigueWeight"), BigDecimal.valueOf(defaultWeight(completedLevel)));
                     completed = completed.add(completedWeight);
-                    if (completedLevel >= 1 && completedLevel <= 5) completedCounts[completedLevel - 1]++;
+                    // 学习计数只统计"用户自己给的等级"：个人日程的完成疲劳是完成时对预计等级的快照复制
+                    // （只有团队任务才由执行人手选），所以判据就是等级来源是否为 user。
+                    // duration_estimated（按时长推断）与 default（都未提供）不写入计数，避免用推断值训练模型。
+                    boolean userProvidedLevel = "user".equals(String.valueOf(schedule.getOrDefault("fatigueLevelSource", "user")));
+                    if (userProvidedLevel && completedLevel >= 1 && completedLevel <= 5) completedCounts[completedLevel - 1]++;
                     Map<String, Object> contributor = new LinkedHashMap<>();
                     contributor.put("scheduleId", number(schedule.get("id"), 0L));
                     contributor.put("title", schedule.get("title"));
@@ -978,8 +1105,10 @@ public class FatigueService {
         summary.put("completedCount", completedCount);
         summary.put("algorithmVersion", ALGORITHM_VERSION);
         summary.put("dataRevision", revision);
+        summary.put("capacitySnapshot", scale(capacity));
         if (persist && trackingEnabled(profile)) upsertSummary(userId, date, summary);
         Map<String, Object> result = new LinkedHashMap<>(summary);
+        result.put("limitScore", FatigueModelCalibrator.LIMIT_SCORE);
         result.put("capacity75", scale(capacity));
         result.put("level", thresholdBand(predicted));
         result.put("actualLoadScore", actualLoadScore);
@@ -1011,6 +1140,7 @@ public class FatigueService {
         result.put("completedCount", 0);
         result.put("algorithmVersion", ALGORITHM_VERSION);
         result.put("dataRevision", number(profile.get("dataRevision"), 0L));
+        result.put("limitScore", FatigueModelCalibrator.LIMIT_SCORE);
         result.put("capacity75", scale(decimal(profile.get("capacity75"), DEFAULT_CAPACITY)));
         result.put("level", "comfortable");
         result.put("actualLevel", "comfortable");
@@ -1085,6 +1215,47 @@ public class FatigueService {
         return sent;
     }
 
+    /**
+     * F7：连续高负荷提醒。近 7 天中至少 5 天计划分数 ≥70 时提醒一次，
+     * 用于表达"累积疲劳"——单日分数不会升级，但连续偏高值得提示。
+     * 复用 2 小时冷却与"今天不再提醒"，独立 band 值保证与单日提醒各自去重。
+     */
+    private boolean createStreakAlert(long userId, LocalDate date, Map<String, Object> daily,
+                                      Map<String, Object> profile, Instant now) {
+        int highDays = countRecentHighLoadDays(userId, date, 7, 70);
+        if (highDays < 5) return false;
+        String band = "tired_streak";
+        if (alertSuppressed(profile, date, band)) return false;
+        jdbc.queryForObject("select data_revision from user_fatigue_profile where user_id=? for update", Long.class, userId);
+        Timestamp latest = jdbc.queryForObject("select max(notified_at) from fatigue_alert_log where user_id=?", Timestamp.class, userId);
+        if (latest != null && latest.toInstant().isAfter(now.minus(Duration.ofHours(2)))) return false;
+        try {
+            jdbc.update("insert into fatigue_alert_log (user_id,local_date,source_type,threshold_band,score_snapshot,algorithm_version) values (?,?,?,?,?,?)",
+                    userId, date, "streak", band, number(daily.get("predictedScore"), 0), ALGORITHM_VERSION);
+        } catch (DataIntegrityViolationException ignored) {
+            return false;
+        }
+        String content = "最近 7 天里有 " + highDays + " 天的个人日程负荷达到较疲劳以上（今日 "
+                + number(daily.get("predictedScore"), 0) + " 分）。连续偏高时的恢复成本更高，建议调整明日的安排。"
+                + "模型阶段：" + modelStageLabel(Objects.toString(profile.get("modelStage"), "default"))
+                + "，算法 v" + ALGORITHM_VERSION + "。";
+        boolean sent = notificationService.createNotification(userId, "fatigue_plan_warning", "连续高负荷提醒", content,
+                "fatigue", null, null, date, "/schedules", number(daily.get("dataRevision"), 0L));
+        if (!sent) {
+            jdbc.update("delete from fatigue_alert_log where user_id=? and local_date=? and source_type=? and threshold_band=? and algorithm_version=?",
+                    userId, date, "streak", band, ALGORITHM_VERSION);
+        }
+        return sent;
+    }
+
+    /** 近 windowDays 天内（含当天）计划分数达到阈值的天数。 */
+    private int countRecentHighLoadDays(long userId, LocalDate date, int windowDays, int threshold) {
+        Integer value = jdbc.queryForObject(
+                "select count(*) from fatigue_daily_summary where user_id=? and local_date between ? and ? and predicted_score>=?",
+                Integer.class, userId, date.minusDays(windowDays - 1L), date, threshold);
+        return value == null ? 0 : value;
+    }
+
     private boolean surveyPending(Map<String, Object> profile, LocalDate date, Map<String, Object> daily,
                                   Map<String, Object> survey, ZoneId zone) {
         return survey == null
@@ -1152,7 +1323,10 @@ public class FatigueService {
         for (int level = 1; level <= 5; level++) weightMap.put(String.valueOf(level), row.get("level" + level + "Weight"));
         result.put("weights", weightMap);
         result.put("confidence", confidence(row));
+        // 统一口径：对外只讲分数，"单日承受上限"固定 100 分，界面不再从容量点数自行推算。
+        result.put("limitScore", FatigueModelCalibrator.LIMIT_SCORE);
         long userId = number(row.get("userId"), 0L);
+        result.put("learningProgress", learningProgress(userId, row));
         boolean featureEnabled = featureEnabledFor(userId);
         result.put("featureEnabled", featureEnabled);
         result.put("alertsFeatureEnabled", featureEnabled && fatigueAlertsFeatureEnabled);
@@ -1163,9 +1337,66 @@ public class FatigueService {
         return result;
     }
 
+    /**
+     * 个性化学习的进度快照，供界面显示"距离个性化还差多少"（F2 可见化）。
+     * 阈值统一取自 {@link FatigueModelCalibrator}，阶段 2 调整门槛时界面自动跟随。
+     */
+    private Map<String, Object> learningProgress(long userId, Map<String, Object> profile) {
+        List<FatigueModelCalibrator.Sample> samples = calibrationSamples(userId);
+        int sampleCount = samples.size();
+        int capacityThreshold = FatigueModelCalibrator.minCapacityDays();
+        int weightSampleThreshold = FatigueModelCalibrator.minWeightDays();
+        int spanThreshold = FatigueModelCalibrator.minWeightSpanDays();
+        int levelDayThreshold = FatigueModelCalibrator.minDaysPerLevel();
+        long spanDays = sampleCount < 2
+                ? 0
+                : ChronoUnit.DAYS.between(samples.get(0).localDate(), samples.get(sampleCount - 1).localDate());
+        int[] daysByLevel = new int[5];
+        for (FatigueModelCalibrator.Sample sample : samples) {
+            int[] counts = sample.levelCounts();
+            for (int index = 0; index < 5; index++) {
+                if (counts != null && index < counts.length && counts[index] > 0) daysByLevel[index]++;
+            }
+        }
+        List<Map<String, Object>> levelProgress = new ArrayList<>();
+        boolean allLevelsMet = true;
+        for (int index = 0; index < 5; index++) {
+            boolean met = daysByLevel[index] >= levelDayThreshold;
+            allLevelsMet = allLevelsMet && met;
+            Map<String, Object> level = new LinkedHashMap<>();
+            level.put("level", index + 1);
+            level.put("days", daysByLevel[index]);
+            level.put("threshold", levelDayThreshold);
+            level.put("met", met);
+            levelProgress.add(level);
+        }
+        boolean capacityMet = sampleCount >= capacityThreshold;
+        boolean weightMet = sampleCount >= weightSampleThreshold && spanDays >= spanThreshold && allLevelsMet;
+        Map<String, Object> capacity = new LinkedHashMap<>();
+        capacity.put("samples", sampleCount);
+        capacity.put("threshold", capacityThreshold);
+        capacity.put("met", capacityMet);
+        Map<String, Object> weight = new LinkedHashMap<>();
+        weight.put("samples", sampleCount);
+        weight.put("sampleThreshold", weightSampleThreshold);
+        weight.put("spanDays", spanDays);
+        weight.put("spanThreshold", spanThreshold);
+        weight.put("levels", levelProgress);
+        weight.put("met", weightMet);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("capacity", capacity);
+        result.put("weight", weight);
+        result.put("stage", profile.get("modelStage"));
+        result.put("stageThresholdDays", FatigueModelCalibrator.personalizedDays());
+        result.put("capacityLocked", boolValue(profile.get("capacityLocked"), false));
+        result.put("learningEnabled", trackingEnabled(profile) && fatigueLearningFeatureEnabled);
+        result.put("lowInformation", sampleCount >= 10 && degradedSelfReport(userId));
+        return result;
+    }
+
     private Map<String, Object> profileRow(long userId) {
         try {
-            return jdbc.queryForObject("select user_id userId,level_1_weight level1Weight,level_2_weight level2Weight,level_3_weight level3Weight,level_4_weight level4Weight,level_5_weight level5Weight,capacity_75 capacity75,model_stage modelStage,valid_survey_days validSurveyDays,algorithm_version algorithmVersion,fatigue_tracking_enabled fatigueTrackingEnabled,fatigue_alert_enabled fatigueAlertEnabled,survey_enabled surveyEnabled,survey_time surveyTime,capacity_locked capacityLocked,data_revision dataRevision,last_calibrated_at lastCalibratedAt,last_weight_calibrated_at lastWeightCalibratedAt,survey_snoozed_until surveySnoozedUntil,survey_skipped_date surveySkippedDate,alert_suppressed_date alertSuppressedDate,alert_suppressed_band alertSuppressedBand from user_fatigue_profile where user_id=?",
+            return jdbc.queryForObject("select user_id userId,level_1_weight level1Weight,level_2_weight level2Weight,level_3_weight level3Weight,level_4_weight level4Weight,level_5_weight level5Weight,capacity_75 capacity75,model_stage modelStage,valid_survey_days validSurveyDays,algorithm_version algorithmVersion,fatigue_tracking_enabled fatigueTrackingEnabled,fatigue_alert_enabled fatigueAlertEnabled,survey_enabled surveyEnabled,survey_time surveyTime,capacity_locked capacityLocked,initial_capacity_source initialCapacitySource,data_revision dataRevision,last_calibrated_at lastCalibratedAt,last_weight_calibrated_at lastWeightCalibratedAt,survey_snoozed_until surveySnoozedUntil,survey_skipped_date surveySkippedDate,alert_suppressed_date alertSuppressedDate,alert_suppressed_band alertSuppressedBand from user_fatigue_profile where user_id=?",
                     (rs, i) -> {
                         Map<String, Object> row = new LinkedHashMap<>();
                         row.put("userId", rs.getLong("userId"));
@@ -1180,6 +1411,7 @@ public class FatigueService {
                         Time surveyTime = rs.getTime("surveyTime");
                         row.put("surveyTime", surveyTime == null ? "21:30:00" : surveyTime.toString());
                         row.put("capacityLocked", rs.getBoolean("capacityLocked"));
+                        row.put("initialCapacitySource", rs.getString("initialCapacitySource"));
                         row.put("dataRevision", rs.getLong("dataRevision"));
                         Timestamp lastCalibrated = rs.getTimestamp("lastCalibratedAt");
                         Timestamp lastWeight = rs.getTimestamp("lastWeightCalibratedAt");
@@ -1215,12 +1447,12 @@ public class FatigueService {
     }
 
     private List<Map<String, Object>> schedulesForUser(long userId) {
-        return jdbc.query("select id,title,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,progress_tracking_enabled progressTrackingEnabled,progress_completed_date progressCompletedDate from schedule where user_id=? and deleted_at is null",
+        return jdbc.query("select id,title,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,progress_tracking_enabled progressTrackingEnabled,progress_completed_date progressCompletedDate,expected_minutes expectedMinutes,fatigue_level_source fatigueLevelSource from schedule where user_id=? and deleted_at is null",
                 (rs, i) -> scheduleRow(rs), userId);
     }
 
     private Map<String, Object> scheduleForUser(long scheduleId, long userId) {
-        List<Map<String, Object>> rows = jdbc.query("select id,title,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,progress_tracking_enabled progressTrackingEnabled,progress_completed_date progressCompletedDate from schedule where id=? and user_id=? and deleted_at is null",
+        List<Map<String, Object>> rows = jdbc.query("select id,title,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,progress_tracking_enabled progressTrackingEnabled,progress_completed_date progressCompletedDate,expected_minutes expectedMinutes,fatigue_level_source fatigueLevelSource from schedule where id=? and user_id=? and deleted_at is null",
                 (rs, i) -> scheduleRow(rs), scheduleId, userId);
         return rows.isEmpty() ? null : rows.get(0);
     }
@@ -1240,6 +1472,8 @@ public class FatigueService {
         item.put("completedFatigueLevel", rs.getObject("completedFatigueLevel"));
         item.put("completedFatigueWeight", rs.getBigDecimal("completedFatigueWeight"));
         item.put("progressTrackingEnabled", rs.getBoolean("progressTrackingEnabled"));
+        item.put("expectedMinutes", rs.getObject("expectedMinutes") == null ? null : rs.getInt("expectedMinutes"));
+        item.put("fatigueLevelSource", rs.getString("fatigueLevelSource"));
         java.sql.Date progressCompleted = rs.getDate("progressCompletedDate");
         item.put("progressCompletedDate", progressCompleted == null ? null : progressCompleted.toLocalDate());
         return item;
@@ -1323,21 +1557,21 @@ public class FatigueService {
 
     private void upsertSummary(long userId, LocalDate date, Map<String, Object> summary) {
         long revision = number(summary.get("dataRevision"), 0L);
-        int updated = jdbc.update("update fatigue_daily_summary set timezone_snapshot=?,planned_load=?,completed_load=?,predicted_score=?,pending_count=?,completed_count=?,algorithm_version=?,data_revision=?,updated_at=utc_timestamp() where user_id=? and local_date=? and data_revision<=?",
+        int updated = jdbc.update("update fatigue_daily_summary set timezone_snapshot=?,planned_load=?,completed_load=?,predicted_score=?,pending_count=?,completed_count=?,capacity_snapshot=?,algorithm_version=?,data_revision=?,updated_at=utc_timestamp() where user_id=? and local_date=? and data_revision<=?",
                 summary.get("timezone"), summary.get("plannedLoad"), summary.get("completedLoad"),
                 summary.get("predictedScore"), summary.get("pendingCount"), summary.get("completedCount"),
-                ALGORITHM_VERSION, revision, userId, date, revision);
+                summary.get("capacitySnapshot"), ALGORITHM_VERSION, revision, userId, date, revision);
         if (updated > 0) return;
         try {
-            jdbc.update("insert into fatigue_daily_summary (user_id,local_date,timezone_snapshot,planned_load,completed_load,predicted_score,pending_count,completed_count,algorithm_version,data_revision) values (?,?,?,?,?,?,?,?,?,?)",
+            jdbc.update("insert into fatigue_daily_summary (user_id,local_date,timezone_snapshot,planned_load,completed_load,predicted_score,pending_count,completed_count,capacity_snapshot,algorithm_version,data_revision) values (?,?,?,?,?,?,?,?,?,?,?)",
                     userId, date, summary.get("timezone"), summary.get("plannedLoad"), summary.get("completedLoad"),
                     summary.get("predictedScore"), summary.get("pendingCount"), summary.get("completedCount"),
-                    ALGORITHM_VERSION, revision);
+                    summary.get("capacitySnapshot"), ALGORITHM_VERSION, revision);
         } catch (DataIntegrityViolationException ignored) {
-            jdbc.update("update fatigue_daily_summary set timezone_snapshot=?,planned_load=?,completed_load=?,predicted_score=?,pending_count=?,completed_count=?,algorithm_version=?,data_revision=?,updated_at=utc_timestamp() where user_id=? and local_date=? and data_revision<=?",
+            jdbc.update("update fatigue_daily_summary set timezone_snapshot=?,planned_load=?,completed_load=?,predicted_score=?,pending_count=?,completed_count=?,capacity_snapshot=?,algorithm_version=?,data_revision=?,updated_at=utc_timestamp() where user_id=? and local_date=? and data_revision<=?",
                     summary.get("timezone"), summary.get("plannedLoad"), summary.get("completedLoad"),
                     summary.get("predictedScore"), summary.get("pendingCount"), summary.get("completedCount"),
-                    ALGORITHM_VERSION, revision, userId, date, revision);
+                    summary.get("capacitySnapshot"), ALGORITHM_VERSION, revision, userId, date, revision);
         }
     }
 
@@ -1369,6 +1603,7 @@ public class FatigueService {
         row.put("completedCount", rs.getInt("completedCount"));
         row.put("algorithmVersion", rs.getInt("algorithmVersion"));
         row.put("dataRevision", rs.getLong("dataRevision"));
+        row.put("capacitySnapshot", rs.getBigDecimal("capacitySnapshot"));
         return row;
     }
 
@@ -1421,9 +1656,29 @@ public class FatigueService {
             if (req.containsKey(field)) result.put(field, req.get(field));
         }
         result.put("status", req.containsKey("status") ? Objects.toString(req.get("status"), "pending") : result.getOrDefault("status", "pending"));
-        int level = req.containsKey("fatigueLevel") ? strictInt(req, "fatigueLevel") : (int) number(result.get("fatigueLevel"), 3);
+        // 与写入路径保持一致：请求把等级显式置空时，若有预计投入时长则按参考时长推断（阶段 3 / F5）。
+        if (req.containsKey("expectedMinutes")) result.put("expectedMinutes", req.get("expectedMinutes"));
+        Object rawMinutes = result.get("expectedMinutes");
+        Integer expectedMinutes = rawMinutes == null || String.valueOf(rawMinutes).isBlank()
+                ? null
+                : (int) number(rawMinutes, 0);
+        if (expectedMinutes != null && expectedMinutes <= 0) expectedMinutes = null;
+        Integer requestedLevel = req.get("fatigueLevel") == null ? null : strictInt(req, "fatigueLevel");
+        int level;
+        String source;
+        if (requestedLevel != null) {
+            level = requestedLevel;
+            source = "user";
+        } else if (req.containsKey("fatigueLevel")) {
+            level = expectedMinutes != null ? inferLevelFromMinutes(expectedMinutes) : 3;
+            source = expectedMinutes != null ? "duration_estimated" : "default";
+        } else {
+            level = (int) number(result.get("fatigueLevel"), 3);
+            source = Objects.toString(result.get("fatigueLevelSource"), "user");
+        }
         validateLevel(level);
         result.put("fatigueLevel", level);
+        result.put("fatigueLevelSource", source);
         int urgencyLevel = req.containsKey("urgencyLevel") ? strictInt(req, "urgencyLevel") : (int) number(result.get("urgencyLevel"), 3);
         if (urgencyLevel < 1 || urgencyLevel > 5) throw new BusinessException(400, "urgencyLevel is invalid");
         result.put("urgencyLevel", urgencyLevel);
@@ -1601,6 +1856,13 @@ public class FatigueService {
                 .max(BigDecimal.ZERO).min(BigDecimal.valueOf(100)).intValue();
     }
 
+    /** 与 {@link #predictedScore} 同口径的越界保护版本，用于历史行按当日容量快照折算分数。 */
+    private static int scoreOfLoad(BigDecimal load, BigDecimal capacity) {
+        if (load == null || capacity == null || capacity.signum() <= 0) return 0;
+        return load.multiply(BigDecimal.valueOf(75)).divide(capacity, 0, RoundingMode.HALF_UP)
+                .max(BigDecimal.ZERO).min(BigDecimal.valueOf(FatigueModelCalibrator.LIMIT_SCORE)).intValue();
+    }
+
     private static String thresholdBand(int score) {
         return score < 50 ? "comfortable" : score < 70 ? "full" : score < 85 ? "tired" : score < 100 ? "high" : "overloaded";
     }
@@ -1648,7 +1910,7 @@ public class FatigueService {
         int days = (int) number(profile.get("validSurveyDays"), 0);
         String stage = Objects.toString(profile.get("modelStage"), "default");
         if ("personalized".equals(stage)) return "high";
-        return days >= 7 ? "medium" : "low";
+        return days >= FatigueModelCalibrator.minCapacityDays() ? "medium" : "low";
     }
 
     private static Map<String, Integer> levelCountMap(int[] counts) {

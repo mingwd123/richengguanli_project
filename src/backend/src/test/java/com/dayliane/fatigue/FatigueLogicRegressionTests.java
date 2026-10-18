@@ -228,6 +228,74 @@ class FatigueLogicRegressionTests {
     }
 
     @Test
+    void surveyWindowAcceptsSubmissionsUpToSeventyTwoHours() {
+        long userId = register("15100001030", "Window User");
+        LocalDate withinWindow = LocalDate.now(USER_ZONE).minusDays(2);
+        LocalDate outsideWindow = LocalDate.now(USER_ZONE).minusDays(4);
+        completedScheduleOn(userId, withinWindow, 3, 3);
+        completedScheduleOn(userId, outsideWindow, 3, 3);
+
+        fatigueService.submitSurvey(userId, Map.of("localDate", withinWindow.toString(), "score", 50,
+                "externalFactorLevel", 0, "externalFactorTags", List.of()));
+        fatigueService.submitSurvey(userId, Map.of("localDate", outsideWindow.toString(), "score", 50,
+                "externalFactorLevel", 0, "externalFactorTags", List.of()));
+
+        Map<String, Object> accepted = surveyOf(userId, withinWindow);
+        Map<String, Object> rejected = surveyOf(userId, outsideWindow);
+        assertThat(accepted).containsEntry("model_eligible", true).containsEntry("ineligible_reason", null);
+        assertThat(rejected).containsEntry("model_eligible", false).containsEntry("ineligible_reason", "submitted_after_window");
+    }
+
+    @Test
+    void capacityCalibrationStartsFromThirdEligibleSurvey() {
+        long userId = register("15100001031", "Early Calibration User");
+        for (int offset = 3; offset >= 1; offset--) {
+            LocalDate date = LocalDate.now(USER_ZONE).minusDays(offset);
+            completedScheduleOn(userId, date, 5, 8);
+            fatigueService.submitSurvey(userId, Map.of("localDate", date.toString(), "score", 50,
+                    "externalFactorLevel", 0, "externalFactorTags", List.of()));
+        }
+
+        Map<String, Object> profile = fatigueService.recalibrateModel(userId);
+
+        assertThat(jdbc.queryForObject("select valid_survey_days from user_fatigue_profile where user_id=?", Integer.class, userId)).isEqualTo(3);
+        assertThat(jdbc.queryForObject("select model_stage from user_fatigue_profile where user_id=?", String.class, userId)).isEqualTo("calibrating");
+        // 3 条样本即开始校准：容量应已偏离默认 18（前 3 次校准按 ±5% 保守步长移动）。
+        assertThat(decimal(profile.get("capacity75"))).isNotEqualByComparingTo(BigDecimal.valueOf(18));
+    }
+
+    @Test
+    void capacityStepsStayWithinConfiguredBoundsAcrossReplay() {
+        long userId = register("15100001032", "Stability User");
+        LocalDate start = LocalDate.now(USER_ZONE).minusDays(21);
+        // 交替构造"极重负荷低自评"与"极轻负荷高自评"，模拟最容易让容量震荡的样本序列。
+        // 直接落库构造入模样本：历史日期会被 72 小时提交窗口挡掉，回放用例只针对校准算法本身。
+        for (int index = 0; index < 21; index++) {
+            boolean intense = index % 2 == 0;
+            jdbc.update("insert into fatigue_survey (user_id,local_date,timezone_snapshot,score,external_factor_level,external_factor_tags,completed_load_snapshot,weights_snapshot,capacity_before,model_eligible,learning_weight,completed_level_counts,algorithm_version) values (?,?,?,?,0,'[]',?,'{}',18,true,1,?,2)",
+                    userId, start.plusDays(index), USER_ZONE.getId(), intense ? 90 : 15,
+                    BigDecimal.valueOf(intense ? 8 : 1),
+                    intense ? "{\"1\":0,\"2\":0,\"3\":0,\"4\":0,\"5\":1}" : "{\"1\":1,\"2\":0,\"3\":0,\"4\":0,\"5\":0}");
+        }
+        fatigueService.recalibrateModel(userId);
+
+        List<BigDecimal> capacityPath = jdbc.queryForList(
+                "select capacity_after from fatigue_survey where user_id=? and capacity_after is not null order by local_date",
+                BigDecimal.class, userId);
+        assertThat(capacityPath).hasSize(19);
+        BigDecimal previous = BigDecimal.valueOf(18);
+        for (int index = 0; index < capacityPath.size(); index++) {
+            BigDecimal value = capacityPath.get(index);
+            double limit = index < 3 ? .05 : .10;
+            assertThat(value).isBetween(
+                    previous.multiply(BigDecimal.valueOf(1 - limit - 1e-9)),
+                    previous.multiply(BigDecimal.valueOf(1 + limit + 1e-9)));
+            assertThat(value).isBetween(BigDecimal.valueOf(5), BigDecimal.valueOf(60));
+            previous = value;
+        }
+    }
+
+    @Test
     void restoringCompletedScheduleInvalidatesItsTrainingSurvey() {
         long userId = register("15100001008", "Invalidation User");
         LocalDate date = LocalDate.now(USER_ZONE);
@@ -468,8 +536,137 @@ class FatigueLogicRegressionTests {
         }
     }
 
+    @Test
+    void durationInfersLevelWhenUserLeavesItUnset() {
+        long userId = register("15100001040", "Duration User");
+        LocalDate date = LocalDate.now(USER_ZONE);
+        // 未选等级 + 预计 90 分钟 → 按参考时长推断为 4 级（≤120 分钟）
+        Map<String, Object> created = scheduleService.createSchedule(userId, Map.of(
+                "title", "未选等级的日程",
+                "timeType", "deadline_task",
+                "deadlineTime", at(date, 9),
+                "expectedMinutes", 90));
+        assertThat(created).containsEntry("fatigueLevel", 4).containsEntry("fatigueLevelSource", "duration_estimated");
+        assertThat(created.get("expectedMinutes")).isEqualTo(90);
+
+        // 都未提供时按"一般"计入并标记为 default
+        Map<String, Object> fallback = scheduleService.createSchedule(userId, Map.of(
+                "title", "既无等级也无时长",
+                "timeType", "deadline_task",
+                "deadlineTime", at(date, 10)));
+        assertThat(fallback).containsEntry("fatigueLevel", 3).containsEntry("fatigueLevelSource", "default");
+
+        // 用户手选等级时来源为 user，且时长照常保存
+        Map<String, Object> explicit = scheduleService.createSchedule(userId, Map.of(
+                "title", "手选等级",
+                "timeType", "deadline_task",
+                "deadlineTime", at(date, 11),
+                "fatigueLevel", 2,
+                "expectedMinutes", 30));
+        assertThat(explicit).containsEntry("fatigueLevel", 2).containsEntry("fatigueLevelSource", "user");
+    }
+
+    @Test
+    void inferredLevelsDoNotTrainTheModel() {
+        long userId = register("15100001041", "Inference Training User");
+        LocalDate date = LocalDate.now(USER_ZONE);
+        // 推断来源：完成负荷照常计入，但不写学习计数
+        long inferred = id(scheduleService.createSchedule(userId, Map.of(
+                "title", "推断等级任务",
+                "timeType", "deadline_task",
+                "deadlineTime", at(date, 9),
+                "expectedMinutes", 200)));
+        scheduleService.setScheduleStatus(inferred, userId, "completed");
+        Map<String, Object> inferredDaily = fatigueService.daily(userId, date);
+        assertThat(decimal(inferredDaily, "completedLoad")).isGreaterThan(BigDecimal.ZERO);
+        assertThat(countsOf(inferredDaily, "5")).isZero();
+
+        // 用户手选等级：写学习计数
+        long explicit = id(scheduleService.createSchedule(userId, Map.of(
+                "title", "手选等级任务",
+                "timeType", "deadline_task",
+                "deadlineTime", at(date, 10),
+                "fatigueLevel", 4)));
+        scheduleService.setScheduleStatus(explicit, userId, "completed");
+        Map<String, Object> explicitDaily = fatigueService.daily(userId, date);
+        assertThat(countsOf(explicitDaily, "4")).isEqualTo(1);
+    }
+
+    @SuppressWarnings("unchecked")
+    private int countsOf(Map<String, Object> daily, String level) {
+        Object counts = daily.get("completedLevelCounts");
+        if (!(counts instanceof Map<?, ?> map)) return 0;
+        Object value = map.get(level);
+        return value == null ? 0 : ((Number) value).intValue();
+    }
+
+    @Test
+    void initialCapacitySelfReportSeedsCapacityAndIsRecorded() {
+        long userId = register("15100001042", "Cold Start User");
+        Map<String, Object> profile = fatigueService.setInitialCapacity(userId, "low");
+        assertThat(decimal(profile, "capacity75")).isEqualByComparingTo(BigDecimal.valueOf(12));
+        assertThat(profile.get("initialCapacitySource")).isEqualTo("self_report");
+
+        // 已经产生有效样本后不允许再改初值
+        jdbc.update("update user_fatigue_profile set valid_survey_days=1 where user_id=?", userId);
+        assertThatThrownBy(() -> fatigueService.setInitialCapacity(userId, "high"))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void streakAlertFiresAfterFiveHighLoadDays() {
+        long userId = register("15100001043", "Streak User");
+        LocalDate today = LocalDate.now(USER_ZONE);
+        for (int offset = 6; offset >= 0; offset--) {
+            LocalDate date = today.minusDays(offset);
+            int score = offset <= 1 ? 90 : 75; // 近 7 天里 5 天 ≥70
+            jdbc.update("insert into fatigue_daily_summary (user_id,local_date,timezone_snapshot,planned_load,completed_load,predicted_score,pending_count,completed_count,capacity_snapshot,algorithm_version,data_revision) values (?,?,?,?,?,?,0,0,18,2,1)",
+                    userId, date, USER_ZONE.getId(), BigDecimal.valueOf(18), BigDecimal.ZERO, score);
+        }
+        fatigueService.profile(userId); // 首次读取才会建立疲劳档案，扫描只处理已建档用户
+        int created = fatigueService.scanFatigueAlerts();
+        assertThat(created).isGreaterThanOrEqualTo(1);
+        assertThat(count("select count(*) from fatigue_alert_log where user_id=? and threshold_band='tired_streak'", userId)).isEqualTo(1);
+        assertThat(count("select count(*) from notification where user_id=? and title='连续高负荷提醒'", userId)).isEqualTo(1);
+    }
+
+    @Test
+    void degradedSelfReportHalvesLearningWeight() {
+        long userId = register("15100001044", "Degraded User");
+        LocalDate start = LocalDate.now(USER_ZONE).minusDays(12);
+        for (int index = 0; index < 11; index++) {
+            LocalDate date = start.plusDays(index);
+            completedScheduleOn(userId, date, 3, 3);
+            jdbc.update("insert into fatigue_survey (user_id,local_date,timezone_snapshot,score,external_factor_level,external_factor_tags,completed_load_snapshot,weights_snapshot,capacity_before,model_eligible,learning_weight,completed_level_counts,algorithm_version) values (?,?,?,?,0,'[]',3,'{}',18,true,1,'{\"1\":0,\"2\":0,\"3\":1,\"4\":0,\"5\":0}',2)",
+                    userId, date, USER_ZONE.getId(), 60);
+        }
+        // 第 12 条自评仍是同一分档 → 触发退化，学习权重减半
+        LocalDate latest = LocalDate.now(USER_ZONE).minusDays(1);
+        completedScheduleOn(userId, latest, 3, 3);
+        fatigueService.submitSurvey(userId, Map.of("localDate", latest.toString(), "score", 62,
+                "externalFactorLevel", 0, "externalFactorTags", List.of()));
+
+        assertThat(decimal(surveyOf(userId, latest), "learning_weight")).isEqualByComparingTo("0.5");
+    }
+
     private long register(String phone, String nickname) {
         return authService.register(phone, "Abc12345", nickname, USER_ZONE.getId());
+    }
+
+    /** 造一条"在指定日期完成"的日程：先按该日期建单，再把完成快照回写到该日期。 */
+    private long completedScheduleOn(long userId, LocalDate date, int level, int weight) {
+        long scheduleId = id(scheduleService.createSchedule(userId, Map.of(
+                "title", "Load on " + date,
+                "timeType", "deadline_task",
+                "deadlineTime", at(date, 9),
+                "fatigueLevel", level)));
+        jdbc.update("update schedule set status='completed',completed_at=?,completed_fatigue_level=?,completed_fatigue_weight=? where id=?",
+                Timestamp.from(date.atTime(12, 0).atZone(USER_ZONE).toInstant()), level, BigDecimal.valueOf(weight), scheduleId);
+        return scheduleId;
+    }
+
+    private Map<String, Object> surveyOf(long userId, LocalDate date) {
+        return jdbc.queryForMap("select model_eligible,ineligible_reason,learning_weight,completed_load_snapshot from fatigue_survey where user_id=? and local_date=?", userId, date);
     }
 
     private static String at(LocalDate date, int hour) {

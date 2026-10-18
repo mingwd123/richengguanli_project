@@ -4,6 +4,7 @@ import com.dayliane.notification.NotificationService;
 import com.dayliane.fatigue.FatigueService;
 import com.dayliane.schedule.ScheduleService;
 import com.dayliane.teamtask.TeamTaskService;
+import com.dayliane.team.TeamSettingService;
 import com.dayliane.user.UserService;
 import org.springframework.stereotype.Service;
 
@@ -23,17 +24,26 @@ import java.util.Map;
 public class HomeService {
     private final ScheduleService scheduleService;
     private final TeamTaskService teamTaskService;
+    private final TeamSettingService teamSettingService;
     private final NotificationService notificationService;
     private final UserService userService;
     private final FatigueService fatigueService;
 
     public HomeService(ScheduleService scheduleService, TeamTaskService teamTaskService,
-                       NotificationService notificationService, UserService userService, FatigueService fatigueService) {
+                       TeamSettingService teamSettingService, NotificationService notificationService,
+                       UserService userService, FatigueService fatigueService) {
         this.scheduleService = scheduleService;
         this.teamTaskService = teamTaskService;
+        this.teamSettingService = teamSettingService;
         this.notificationService = notificationService;
         this.userService = userService;
         this.fatigueService = fatigueService;
+    }
+
+    /** 团队任务聚合：模块关闭时不返回任务，避免首页/日历出现点进去即 503 的条目。 */
+    private List<Map<String, Object>> teamTasksInRange(long userId, Instant startInclusive, Instant endInclusive) {
+        if (!teamSettingService.isEnabled()) return List.of();
+        return teamTaskService.listMyTeamTasksInRange(userId, startInclusive, endInclusive);
     }
 
     public Map<String, Object> today(long userId) {
@@ -46,7 +56,7 @@ public class HomeService {
         Instant startInclusive = localToday.atStartOfDay(zone).toInstant();
         Instant endExclusive = localToday.plusDays(1).atStartOfDay(zone).toInstant();
         List<Map<String, Object>> todaySchedules = scheduleService.listSchedulesInRange(userId, "pending", startInclusive, endExclusive);
-        List<Map<String, Object>> todayTasks = teamTaskService.listMyTeamTasksInRange(userId, startInclusive, endExclusive);
+        List<Map<String, Object>> todayTasks = teamTasksInRange(userId, startInclusive, endExclusive);
         return Map.of(
                 "date", localToday.toString(),
                 "timezone", zone.getId(),
@@ -69,7 +79,7 @@ public class HomeService {
         Instant startInclusive = tomorrow.atStartOfDay(zone).toInstant();
         Instant endInstant = endExclusive.atStartOfDay(zone).toInstant();
         List<Map<String, Object>> schedules = scheduleService.listSchedulesInRange(userId, "pending", startInclusive, endInstant);
-        List<Map<String, Object>> tasks = teamTaskService.listMyTeamTasksInRange(userId, startInclusive, endInstant);
+        List<Map<String, Object>> tasks = teamTasksInRange(userId, startInclusive, endInstant);
         List<Map<String, Object>> combined = new ArrayList<>();
         schedules.forEach(item -> combined.add(withSource(item, "schedule")));
         tasks.forEach(item -> combined.add(withSource(item, "team_task")));

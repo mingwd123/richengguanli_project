@@ -33,8 +33,9 @@ class MySqlFlywayMigrationPathTests {
             assertThat(throughVersion22.info().current().getVersion().getVersion()).isEqualTo("22");
 
             Flyway throughLatest = flyway(databaseUrl, username, password, null);
-            assertThat(throughLatest.migrate().migrationsExecuted).isEqualTo(8);
-            assertThat(throughLatest.info().current().getVersion().getVersion()).isEqualTo("31");
+            // V23–V32 共 10 个迁移（V30 admin_observability、V31 admin_workflows、V32 fatigue duration 加入后需同步此处计数）。
+            assertThat(throughLatest.migrate().migrationsExecuted).isEqualTo(11);
+            assertThat(throughLatest.info().current().getVersion().getVersion()).isEqualTo("33");
 
             JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(databaseUrl, username, password));
             assertThat(columnCount(jdbc, database, "team_task_assignee", "completed_fatigue_weight")).isEqualTo(1);
@@ -48,6 +49,7 @@ class MySqlFlywayMigrationPathTests {
             assertThat(columnCount(jdbc, database, "ticket", "ticket_no")).isEqualTo(1);
             assertThat(columnCount(jdbc, database, "ticket", "duplicate_of_id")).isEqualTo(1);
             assertThat(columnCount(jdbc, database, "ticket_setting", "enabled")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "team_setting", "enabled")).isEqualTo(1);
             assertThat(columnCount(jdbc, database, "ticket_message", "visibility")).isEqualTo(1);
             assertThat(columnCount(jdbc, database, "ticket_attachment", "storage_key")).isEqualTo(1);
             assertThat(columnCount(jdbc, database, "ticket_idempotency", "idempotency_key")).isEqualTo(1);
@@ -56,6 +58,11 @@ class MySqlFlywayMigrationPathTests {
             assertThat(columnCount(jdbc, database, "ai_usage_log", "input_tokens")).isEqualTo(1);
             assertThat(columnCount(jdbc, database, "security_event", "risk_level")).isEqualTo(1);
             assertThat(columnCount(jdbc, database, "user_activity_daily", "activity_date")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "schedule", "expected_minutes")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "schedule", "fatigue_level_source")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "fatigue_survey", "duration_snapshot")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "user_fatigue_profile", "initial_capacity_source")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "fatigue_daily_summary", "capacity_snapshot")).isEqualTo(1);
             assertThat(jdbc.queryForObject("select enabled from ai_quota_setting where id=1", Boolean.class)).isFalse();
         } finally {
             executeAdmin(adminUrl, username, password, "drop database if exists `" + database + "`");

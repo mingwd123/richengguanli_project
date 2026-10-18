@@ -18,8 +18,10 @@ const store = useAppStore()
 const schedule = ref<Schedule | null>(null)
 const loading = ref(false)
 const editing = ref(false)
+const editLevelTouched = ref(false)
+const editLevelSource = ref('user')
 const editScope = ref<'occurrence' | 'series'>('occurrence')
-const editForm = reactive({ title: '', description: '', groupId: '', groupName: '', timeType: 'point_event' as TimeType, startTime: '', endTime: '', deadlineTime: '', remindAt: '', urgencyLevel: 3, fatigueLevel: 3, rrule: '', excludedDates: [] as string[], progressTrackingEnabled: false })
+const editForm = reactive({ title: '', description: '', groupId: '', groupName: '', timeType: 'point_event' as TimeType, startTime: '', endTime: '', deadlineTime: '', remindAt: '', urgencyLevel: 3, fatigueLevel: 3 as number | null, expectedMinutes: null as number | null, rrule: '', excludedDates: [] as string[], progressTrackingEnabled: false })
 const initialRemindAt = ref('')
 const editFatiguePreview = ref<FatiguePreview | null>(null)
 const openedFromHome = computed(() => route.query.from === 'home')
@@ -35,6 +37,19 @@ const editProgressToggleVisible = computed(() => editForm.progressTrackingEnable
   || ((editForm.timeType === 'deadline_task' || editForm.timeType === 'duration_task') && !editForm.rrule && !isRecurring.value))
 const editProgressBlockedByType = computed(() => editForm.progressTrackingEnabled && editForm.timeType === 'point_event')
 const repeatLabel = computed(() => describeRrule(schedule.value?.rrule))
+const fatigueSourceSuffix = computed(() => {
+  const source = schedule.value?.fatigueLevelSource
+  if (source === 'duration_estimated') return '（按时长估算）'
+  if (source === 'default') return '（默认值）'
+  return ''
+})
+// 统一口径：对外只讲分数；点数按当前单日上限（容量）折算成分，缺容量时按默认水平估算。
+function loadToScore(load: number | string | null | undefined) {
+  const value = Number(load || 0)
+  const capacity = Number(store.fatigueProfile?.capacity75 || 18)
+  if (!value || capacity <= 0) return 0
+  return Math.min(100, Math.round((value * 75) / capacity))
+}
 const urgencyNames = ['不紧急', '较低', '普通', '紧急', '非常紧急']
 const fatigueNames = ['几乎不累', '轻微消耗', '一般', '比较劳累', '非常劳累']
 
@@ -68,6 +83,10 @@ function fillEditForm(item: Schedule) {
   editForm.remindAt = toDatetimeLocal(item.pendingReminders?.[0]?.remindAt || '')
   editForm.urgencyLevel = item.urgencyLevel || 3
   editForm.fatigueLevel = item.fatigueLevel || 3
+  editForm.expectedMinutes = item.expectedMinutes ?? null
+  // 等级来源为推断/默认时，只要用户没动过等级控件，保存时继续按原来源提交（不把推断值变成用户标注）。
+  editLevelTouched.value = false
+  editLevelSource.value = item.fatigueLevelSource || 'user'
   editForm.rrule = item.rrule || ''
   editForm.excludedDates = [...(item.excludedDates || [])]
   // 必须回填，否则保存编辑时会把 progressTrackingEnabled 当成 false 发出去。
@@ -161,11 +180,13 @@ watch([
 async function saveEdit() {
   if (!schedule.value) return
   const reminderChanged = editForm.remindAt !== initialRemindAt.value
+  const payload = { ...editForm } as typeof editForm & { fatigueLevel: number | null }
+  if (!editLevelTouched.value && editLevelSource.value !== 'user') payload.fatigueLevel = null
   let ok: boolean
   if (isRecurring.value && editScope.value === 'series') {
-    ok = await store.updateSeries(schedule.value.seriesId || '', { ...editForm, reminderChanged })
+    ok = await store.updateSeries(schedule.value.seriesId || '', { ...payload, reminderChanged })
   } else {
-    ok = await store.editOccurrence(schedule.value.id, { ...editForm, reminderChanged })
+    ok = await store.editOccurrence(schedule.value.id, { ...payload, reminderChanged })
   }
   if (!ok) return
   editing.value = false
@@ -230,7 +251,8 @@ onUnmounted(() => clearTimeout(previewTimer))
           <span class="muted">紧急度：</span>
           <span class="tag warning">{{ schedule.urgencyLevel }} · {{ schedule.urgencyLabel }}</span>
           <span class="muted">预计疲劳：</span>
-          <span class="tag danger">{{ schedule.fatigueLevel }} · {{ schedule.fatigueLabel }} · {{ schedule.fatigueWeight }} 点</span>
+          <span class="tag danger">{{ schedule.fatigueLevel }} · {{ schedule.fatigueLabel }} · 计 {{ schedule.fatigueWeight }} 点（≈{{ loadToScore(schedule.fatigueWeight) }} 分）{{ fatigueSourceSuffix }}</span>
+          <template v-if="schedule.expectedMinutes"><span class="muted">预计投入时长：</span><span>{{ schedule.expectedMinutes }} 分钟</span></template>
         </div>
         <div v-if="schedule.timeType === 'point_event'">
           <span class="muted">发生时间：</span>
@@ -273,7 +295,7 @@ onUnmounted(() => clearTimeout(previewTimer))
             于 {{ progressCompletedDate || schedule.completedAt.slice(0, 10) }} 达到 100% 进度完成任务，负荷按每日进度归集
             <template v-if="schedule.completedAt">（操作时间 {{ formatTime(schedule.completedAt) }}）</template>
           </span>
-          <span v-else>于 {{ formatTime(schedule.completedAt) }} 完成，实际疲劳 {{ schedule.completedFatigueLevel || '-' }} · {{ schedule.completedFatigueWeight || '-' }} 点</span>
+          <span v-else>于 {{ formatTime(schedule.completedAt) }} 完成，实际疲劳 {{ schedule.completedFatigueLevel || '-' }} · 计 {{ schedule.completedFatigueWeight || '-' }} 点（≈{{ loadToScore(schedule.completedFatigueWeight) }} 分）</span>
         </div>
         <div>
           <span class="muted">提醒数：</span>
@@ -329,7 +351,15 @@ onUnmounted(() => clearTimeout(previewTimer))
           <label>类型<select v-model="editForm.timeType"><option value="point_event">安排事项</option><option value="deadline_task">待办任务</option><option value="duration_task">时间段任务</option></select></label>
           <div class="level-form-grid">
             <ScheduleLevelControl v-model="editForm.urgencyLevel" label="紧急度" :labels="urgencyNames" />
-            <ScheduleLevelControl v-model="editForm.fatigueLevel" label="预计疲劳度" :labels="fatigueNames" :weights="store.fatigueProfile?.weights" />
+            <ScheduleLevelControl
+              :model-value="editForm.fatigueLevel"
+              label="预计疲劳度"
+              :labels="fatigueNames"
+              allow-unset
+              :weights="store.fatigueProfile?.weights"
+              @update:model-value="(value) => { editForm.fatigueLevel = value; editLevelTouched = true }"
+            />
+            <label>预计投入时长<input v-model.number="editForm.expectedMinutes" type="number" min="1" max="1440" placeholder="分钟，可选" /></label>
           </div>
           <label v-if="editForm.timeType === 'point_event'">发生时间<input v-model="editForm.startTime" type="datetime-local" /></label>
           <label v-if="editForm.timeType === 'deadline_task'">截止时间<input v-model="editForm.deadlineTime" type="datetime-local" /></label>

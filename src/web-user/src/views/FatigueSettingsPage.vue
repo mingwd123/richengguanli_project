@@ -20,6 +20,46 @@ const range = reactive({ dateFrom: '', dateTo: '' })
 const profile = computed(() => store.fatigueProfile)
 const history = computed(() => store.fatigueHistory?.list || [])
 const maxHistoryScore = computed(() => Math.max(100, ...history.value.map(item => Math.max(Number(item.predictedScore || 0), Number(item.actualScore || 0)))))
+const progress = computed(() => profile.value?.learningProgress || null)
+const initialSaving = ref(false)
+const showInitialCapacity = computed(() => {
+  const item = profile.value
+  if (!item || !item.fatigueTrackingEnabled || item.capacityLocked) return false
+  if (item.initialCapacitySource) return false
+  return (item.validSurveyDays || 0) === 0
+})
+
+async function chooseInitialCapacity(level: 'low' | 'normal' | 'high') {
+  initialSaving.value = true
+  try {
+    await store.setInitialFatigueCapacity(level)
+  } finally {
+    initialSaving.value = false
+  }
+}
+
+function progressPercent(current: number, threshold: number) {
+  if (!threshold || threshold <= 0) return 0
+  return Math.min(100, Math.round((current / threshold) * 100))
+}
+
+const progressHint = computed(() => {
+  if (!progress.value) return ''
+  if (!progress.value.learningEnabled) return '个性化学习当前已关闭，参数不会随调查自动调整。'
+  if (progress.value.lowInformation) return '你的自评分数分布较集中，模型学习会变慢；按当天真实感受填写会让结果更准。'
+  if (progress.value.capacityLocked) return '个性化参数已锁定，学习暂停；取消锁定后会继续校准。'
+  const weight = progress.value.weight
+  if (weight.met) return '五档强度已按你的数据校准，继续填写调查会让结果更稳定。'
+  const missingSamples = Math.max(0, weight.sampleThreshold - weight.samples)
+  const missingSpan = Math.max(0, weight.spanThreshold - weight.spanDays)
+  const metLevels = weight.levels.filter(item => item.met).length
+  const levelThreshold = weight.levels[0]?.threshold ?? 0
+  const parts: string[] = []
+  if (missingSamples > 0) parts.push(`还差 ${missingSamples} 条有效调查`)
+  if (missingSpan > 0) parts.push(`时间跨度还差 ${missingSpan} 天`)
+  if (metLevels < weight.levels.length) parts.push(`已有 ${metLevels}/${weight.levels.length} 档满足每档至少 ${levelThreshold} 天`)
+  return parts.length ? `五档强度校准：${parts.join('、')}。` : '五档强度即将进入校准。'
+})
 
 function dateKey(date: Date) {
   const formatter = new Intl.DateTimeFormat('en-CA', {
@@ -138,6 +178,16 @@ onMounted(async () => {
           <div class="form-actions"><button class="primary" :disabled="saving" @click="savePreferences"><Save :size="16" />{{ saving ? '保存中...' : '保存设置' }}</button></div>
         </section>
 
+        <section v-if="showInitialCapacity" class="fatigue-settings-panel fatigue-initial-panel">
+          <div class="section-title"><span class="section-icon fatigue"><BatteryMedium :size="18" /></span><div><h2>先给上限一个起点</h2><p>冷启动只需要一次，之后按你的每日自评自动校准</p></div></div>
+          <p class="hint">你通常一天能承受多少费力的工作？先选一个大致水平，系统会把它作为上限初值。</p>
+          <div class="fatigue-initial-options">
+            <button type="button" :disabled="initialSaving" @click="chooseInitialCapacity('low')"><strong>偏少</strong><small>一天做不了太多费力的事</small></button>
+            <button type="button" :disabled="initialSaving" @click="chooseInitialCapacity('normal')"><strong>一般</strong><small>和大多数人差不多</small></button>
+            <button type="button" :disabled="initialSaving" @click="chooseInitialCapacity('high')"><strong>偏多</strong><small>一天能扛不少费力的事</small></button>
+          </div>
+        </section>
+
         <section class="fatigue-settings-panel fatigue-history-panel">
           <div class="fatigue-history-head">
             <div class="section-title"><span class="section-icon time"><ClipboardCheck :size="18" /></span><div><h2>负荷与反馈历史</h2><p>{{ range.dateFrom }} 至 {{ range.dateTo }}</p></div></div>
@@ -150,7 +200,7 @@ onMounted(async () => {
           </div>
           <div v-if="history.length" class="fatigue-history-list">
             <article v-for="item in history" :key="item.localDate" class="fatigue-history-row">
-              <div class="fatigue-history-date"><strong>{{ item.localDate }}</strong><small>{{ item.completedCount }} 项完成 · {{ item.completedLoad }} 点</small></div>
+              <div class="fatigue-history-date"><strong>{{ item.localDate }}</strong><small>{{ item.completedCount }} 项完成 · 已完成 {{ item.completedScore ?? 0 }} 分</small></div>
               <div class="fatigue-history-bars">
                 <div><span>预计</span><i><b :class="scoreClass(item.predictedScore)" :style="{ width: `${Number(item.predictedScore || 0) / maxHistoryScore * 100}%` }"></b></i><em>{{ item.predictedScore }}</em></div>
                 <div><span>反馈</span><i><b v-if="item.actualScore !== undefined" class="actual" :style="{ width: `${Number(item.actualScore || 0) / maxHistoryScore * 100}%` }"></b></i><em>{{ item.actualScore ?? '-' }}</em></div>
@@ -173,11 +223,32 @@ onMounted(async () => {
       <aside class="detail-panel fatigue-model-panel">
         <div class="section-title"><span class="section-icon time"><BellRing :size="18" /></span><div><h2>当前模型</h2><p>{{ stageLabel(profile?.modelStage) }}</p></div></div>
         <dl class="fatigue-insight-list">
-          <div><dt>75 分承受上限</dt><dd>{{ profile?.capacity75 ?? 18 }} 点</dd></div>
+          <div><dt>单日承受上限</dt><dd>{{ profile?.limitScore ?? 100 }} 分</dd></div>
           <div><dt>有效样本</dt><dd>{{ profile?.validSurveyDays || 0 }} 天</dd></div>
           <div><dt>置信度</dt><dd>{{ confidenceLabel(profile?.confidence) }}</dd></div>
           <div><dt>参数状态</dt><dd>{{ profile?.capacityLocked ? '已锁定' : '自动校准' }}</dd></div>
         </dl>
+
+        <div v-if="progress" class="fatigue-learning-progress">
+          <h3>学习进度</h3>
+          <div class="fatigue-progress-row">
+            <span>上限校准<small>{{ progress.capacity.met ? '已按你的数据开始校准' : `还差 ${Math.max(0, progress.capacity.threshold - progress.capacity.samples)} 条有效调查` }}</small></span>
+            <i><b :style="{ width: `${progressPercent(progress.capacity.samples, progress.capacity.threshold)}%` }"></b></i>
+            <em>{{ progress.capacity.samples }} / {{ progress.capacity.threshold }}</em>
+          </div>
+          <div class="fatigue-progress-row">
+            <span>五档强度<small>需 {{ progress.weight.sampleThreshold }} 条且跨度 {{ progress.weight.spanThreshold }} 天</small></span>
+            <i><b :style="{ width: `${progressPercent(progress.weight.samples, progress.weight.sampleThreshold)}%` }"></b></i>
+            <em>{{ progress.weight.samples }} / {{ progress.weight.sampleThreshold }}</em>
+          </div>
+          <div class="fatigue-level-progress">
+            <span v-for="item in progress.weight.levels" :key="item.level" :class="['tag', item.met ? 'blue' : '']">
+              疲劳 {{ item.level }} · {{ item.days }}/{{ item.threshold }} 天
+            </span>
+          </div>
+          <p class="hint">{{ progressHint }}</p>
+        </div>
+
         <div class="fatigue-weight-list">
           <h3>五档当前系数</h3>
           <div v-for="level in 5" :key="level"><span><i :class="`level-${level}`"></i>疲劳 {{ level }}</span><strong>{{ profile?.weights?.[String(level)] ?? [1, 2, 3, 5, 8][level - 1] }}</strong></div>

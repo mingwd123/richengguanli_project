@@ -1,6 +1,7 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAdminStore } from '../stores/admin'
 import DataTable from '../components/DataTable.vue'
 import { useResourceList } from '../composables/useResourceList'
@@ -28,6 +29,27 @@ const columns = [
 async function viewDetail(row) {
   router.push({ query: { ...route.query, teamId: row.id } })
 }
+
+// 团队模块开关：只有超级管理员能切换；关闭后用户端团队与团队任务入口隐藏、用户端接口返回 503，数据全部保留。
+const isSuperAdmin = computed(() => store.isSuperAdmin)
+const teamEnabled = computed(() => store.teamSettings.enabled)
+
+onMounted(() => {
+  void store.fetchTeamSettings()
+})
+
+async function toggleTeamEnabled(enabled) {
+  const confirmMessage = enabled
+    ? '确认开放团队模块？用户端将恢复「团队」与「团队任务」入口。'
+    : '确认关闭团队模块？所有用户的「团队」与「团队任务」入口会立即隐藏，相关接口返回不可用。历史数据会保留，再开启后恢复可见。'
+  try {
+    await ElMessageBox.confirm(confirmMessage, '模块开关', { type: 'warning' })
+  } catch {
+    return
+  }
+  const result = await store.updateTeamSettings(enabled)
+  if (result) ElMessage.success(enabled ? '团队模块已开放' : '团队模块已关闭，历史数据保留')
+}
 watch(() => route.query.teamId, async id => {
   showDetail.value = /^\d+$/.test(String(id || ''))
   if (showDetail.value) await store.fetchTeamDetail(id)
@@ -46,9 +68,19 @@ function closeDetail() {
     <header class="topbar">
       <div>
         <h1>团队管理</h1>
-        <p>查看和管理所有团队。</p>
+        <p>查看和管理所有团队。用户端开关默认开启，关闭后用户侧「团队」与「团队任务」不再可见。</p>
       </div>
-      <button class="primary" @click="refresh">刷新</button>
+      <div style="display:flex;align-items:center;gap:10px">
+        <span>模块开关</span>
+        <el-switch
+          :model-value="teamEnabled"
+          :disabled="!isSuperAdmin"
+          :loading="store.teamSettingsUpdating"
+          @change="toggleTeamEnabled"
+        />
+        <small v-if="!isSuperAdmin" class="muted">仅超级管理员可切换</small>
+        <button class="primary" @click="refresh">刷新</button>
+      </div>
     </header>
 
     <section class="stats">

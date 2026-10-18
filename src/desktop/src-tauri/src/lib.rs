@@ -1,18 +1,63 @@
+use std::sync::Mutex;
 use tauri::{
     image::Image,
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State, WindowEvent, Wry,
+    AppHandle, Emitter, Manager, WindowEvent, Wry,
 };
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const MAIN_WINDOW_LABEL: &str = "main";
+const MINI_TODOS_WINDOW_LABEL: &str = "mini-todos";
+const TRAY_ID: &str = "main-tray";
 const MENU_WORKSPACE_ID: &str = "workspace";
 const MENU_QUICK_TIMELINE_ID: &str = "quick-timeline";
 const MENU_FATIGUE_SURVEY_ID: &str = "fatigue-survey";
 const MENU_QUIT_ID: &str = "quit";
+const MENU_CLIPBOARD_SCHEDULE_ID: &str = "clipboard-schedule";
+const FOCUS_TOGGLE_ID: &str = "focus:toggle";
+const FOCUS_STOP_ID: &str = "focus:stop";
+const MAX_TRAY_TODOS: usize = 3;
 
-struct TrayMenuState {
-    fatigue_survey: MenuItem<Wry>,
+/// 待办条目：标题与倒计时文案均由前端（后端物化数据 + 用户时区）计算，
+/// Rust 层只展示，不展开 RRULE。
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrayTodoPayload {
+    id: i64,
+    kind: String,
+    title: String,
+    countdown: String,
+}
+
+/// 专注状态：label 形如 "专注 12:30 · 写周报"，由前端按剩余时间生成。
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrayFocusPayload {
+    running: bool,
+    paused: bool,
+    label: String,
+}
+
+#[derive(Default)]
+struct TrayDynamicState {
+    todos: Vec<TrayTodoPayload>,
+    focus: Option<TrayFocusPayload>,
+    pending_survey: bool,
+}
+
+/// 两个全局快捷键：quick = 快速录入，search = 搜索启动器。
+#[derive(Default)]
+struct GlobalShortcutState {
+    quick: Option<Shortcut>,
+    search: Option<Shortcut>,
+}
+
+impl GlobalShortcutState {
+    fn matches(&self, shortcut: &Shortcut, kind: &str) -> bool {
+        let target = if kind == "quick" { &self.quick } else { &self.search };
+        target.as_ref().is_some_and(|stored| stored == shortcut)
+    }
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -28,12 +73,257 @@ fn navigate_from_tray(app: &AppHandle, target: &str) {
     let _ = app.emit("desktop:navigate", target);
 }
 
+fn build_tray_menu(app: &AppHandle, state: &TrayDynamicState) -> tauri::Result<Menu<Wry>> {
+    let workspace = MenuItem::with_id(app, MENU_WORKSPACE_ID, "打开工作台", true, None::<&str>)?;
+    let quick_timeline = MenuItem::with_id(app, MENU_QUICK_TIMELINE_ID, "快捷时间轴", true, None::<&str>)?;
+    let clipboard_schedule = MenuItem::with_id(
+        app,
+        MENU_CLIPBOARD_SCHEDULE_ID,
+        "从剪贴板记日程",
+        true,
+        None::<&str>,
+    )?;
+    let countdown_text = state
+        .todos
+        .first()
+        .map(|todo| format!("⏰ {} · {}", todo.title, todo.countdown))
+        .unwrap_or_else(|| "今日无待办".to_string());
+    let countdown = MenuItem::with_id(app, "tray-countdown", countdown_text, false, None::<&str>)?;
+    let sep_top = PredefinedMenuItem::separator(app)?;
+
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<Wry>> =
+        vec![&workspace, &quick_timeline, &clipboard_schedule, &sep_top, &countdown];
+
+    let mut owned: Vec<MenuItem<Wry>> = Vec::new();
+    for todo in state.todos.iter().take(MAX_TRAY_TODOS) {
+        owned.push(MenuItem::with_id(
+            app,
+            format!("complete:{}:{}", todo.kind, todo.id),
+            format!("完成：{}", todo.title),
+            true,
+            None::<&str>,
+        )?);
+        owned.push(MenuItem::with_id(
+            app,
+            format!("focus:{}:{}", todo.kind, todo.id),
+            format!("专注：{}", todo.title),
+            true,
+            None::<&str>,
+        )?);
+    }
+
+    let sep_focus = PredefinedMenuItem::separator(app)?;
+    let (status_text, focus_running) = match &state.focus {
+        Some(focus) if focus.running => (
+            format!("{} {}", if focus.paused { "⏸" } else { "▶" }, focus.label),
+            true,
+        ),
+        _ => ("未在专注".to_string(), false),
+    };
+    let status = MenuItem::with_id(app, "tray-focus-status", status_text, false, None::<&str>)?;
+    let toggle_label = match &state.focus {
+        Some(focus) if focus.paused => "继续专注",
+        _ => "暂停专注",
+    };
+    let toggle = MenuItem::with_id(app, FOCUS_TOGGLE_ID, toggle_label, focus_running, None::<&str>)?;
+    let stop = MenuItem::with_id(app, FOCUS_STOP_ID, "结束专注", focus_running, None::<&str>)?;
+    let sep_bottom = PredefinedMenuItem::separator(app)?;
+    let fatigue_survey = MenuItem::with_id(
+        app,
+        MENU_FATIGUE_SURVEY_ID,
+        "填写今日日终调查",
+        state.pending_survey,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(app, MENU_QUIT_ID, "退出", true, None::<&str>)?;
+
+    for item in &owned {
+        items.push(item);
+    }
+    items.extend([&sep_focus as &dyn tauri::menu::IsMenuItem<Wry>, &status, &toggle, &stop, &sep_bottom, &fatigue_survey, &quit]);
+    Menu::with_items(app, &items)
+}
+
+fn refresh_tray_menu(app: &AppHandle) {
+    let state = app.state::<Mutex<TrayDynamicState>>();
+    let state = state.lock().unwrap();
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        if let Ok(menu) = build_tray_menu(app, &state) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
+}
+
 #[tauri::command]
-fn set_pending_survey_menu(pending: bool, state: State<'_, TrayMenuState>) -> Result<(), String> {
-    state
-        .fatigue_survey
-        .set_enabled(pending)
-        .map_err(|error| error.to_string())
+fn set_pending_survey_menu(app: AppHandle, pending: bool) -> Result<(), String> {
+    {
+        let state = app.state::<Mutex<TrayDynamicState>>();
+        state.lock().unwrap().pending_survey = pending;
+    }
+    refresh_tray_menu(&app);
+    Ok(())
+}
+
+/// 前端推送未读/逾期数量：托盘 tooltip 始终更新；任务栏角标在支持的平台
+///（macOS Dock / Linux）生效，Windows 不支持 overlay 时静默跳过。
+#[tauri::command]
+fn update_badge(app: AppHandle, unread: i64, overdue: i64) -> Result<(), String> {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let tooltip = if unread + overdue > 0 {
+            format!("Dayliane · 未读 {unread} · 逾期 {overdue}")
+        } else {
+            "Dayliane".to_string()
+        };
+        let _ = tray.set_tooltip(Some(&tooltip));
+    }
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let total = unread + overdue;
+        let _ = window.set_badge_count(if total > 0 { Some(total) } else { None });
+    }
+    Ok(())
+}
+
+/// 前端推送最近待办（含倒计时文案），托盘展示倒计时并提供快速完成/专注入口。
+#[tauri::command]
+fn update_tray_todos(app: AppHandle, todos: Vec<TrayTodoPayload>) -> Result<(), String> {
+    {
+        let state = app.state::<Mutex<TrayDynamicState>>();
+        state.lock().unwrap().todos = todos;
+    }
+    refresh_tray_menu(&app);
+    Ok(())
+}
+
+/// 前端推送专注状态；`focus = null` 表示未在专注。
+#[tauri::command]
+fn update_tray_focus(app: AppHandle, focus: Option<TrayFocusPayload>) -> Result<(), String> {
+    {
+        let state = app.state::<Mutex<TrayDynamicState>>();
+        state.lock().unwrap().focus = focus;
+    }
+    refresh_tray_menu(&app);
+    Ok(())
+}
+
+/// Replaces the registered global quick-entry shortcut. The frontend persists the
+/// user's choice and invokes this on startup and whenever the shortcut changes.
+#[tauri::command]
+fn update_global_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    update_shortcut(&app, "quick", &shortcut)
+}
+
+/// Replaces the registered global search-launcher shortcut.
+#[tauri::command]
+fn update_search_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    update_shortcut(&app, "search", &shortcut)
+}
+
+fn update_shortcut(app: &AppHandle, kind: &str, shortcut: &str) -> Result<(), String> {
+    let parsed: Shortcut = shortcut
+        .parse()
+        .map_err(|error| format!("无法识别的快捷键“{shortcut}”：{error}"))?;
+    {
+        let state = app.state::<Mutex<GlobalShortcutState>>();
+        let mut state = state.lock().unwrap();
+        if kind == "quick" {
+            state.quick = Some(parsed);
+        } else {
+            state.search = Some(parsed);
+        }
+        // 冲突检测：两个快捷键不允许相同
+        if let (Some(quick), Some(search)) = (&state.quick, &state.search) {
+            if quick == search {
+                return Err("快速录入与搜索启动器快捷键不能相同".to_string());
+            }
+        }
+        let quick = state.quick.clone();
+        let search = state.search.clone();
+        let manager = app.global_shortcut();
+        manager.unregister_all().map_err(|error| error.to_string())?;
+        for candidate in [quick, search].into_iter().flatten() {
+            manager
+                .register(candidate)
+                .map_err(|error| format!("快捷键注册失败，可能与系统或其他应用冲突：{error}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Shows or closes the floating mini-todos window. The window is created lazily
+/// and destroyed on close so it never lingers in the taskbar.
+#[tauri::command]
+fn mini_todos_toggle(app: AppHandle, show: bool) -> Result<(), String> {
+    if show {
+        if let Some(window) = app.get_webview_window(MINI_TODOS_WINDOW_LABEL) {
+            let _ = window.show();
+            let _ = window.set_focus();
+            return Ok(());
+        }
+        let window = tauri::WebviewWindowBuilder::new(
+            &app,
+            MINI_TODOS_WINDOW_LABEL,
+            tauri::WebviewUrl::App("index.html#/mini-todos".into()),
+        )
+        .title("今日待办")
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .inner_size(300.0, 380.0)
+        .build()
+        .map_err(|error| format!("创建悬浮待办窗口失败：{error}"))?;
+        let _ = window.show();
+    } else if let Some(window) = app.get_webview_window(MINI_TODOS_WINDOW_LABEL) {
+        let _ = window.close();
+    }
+    Ok(())
+}
+
+/// Bridge for the mini-todos window: focuses the main window and forwards a
+/// navigation intent. `target` is either a route path or "quick-timeline".
+#[tauri::command]
+fn mini_todos_navigate(app: AppHandle, target: String) -> Result<(), String> {
+    show_main_window(&app);
+    if target == "quick-timeline" {
+        app.emit("desktop:navigate", target)
+    } else {
+        app.emit(
+            "desktop:navigate",
+            serde_json::json!({ "kind": "route", "targetRoute": target }),
+        )
+    }
+    .map_err(|error| error.to_string())
+}
+
+/// 离线缓存（阶段 7）：本地文件持久化。文件名白名单，存于应用数据目录。
+fn offline_cache_path(app: &AppHandle, name: &str) -> Result<std::path::PathBuf, String> {
+    let file = match name {
+        "snapshots" => "offline-snapshots.json",
+        "drafts" => "offline-drafts.json",
+        _ => return Err("未知的离线缓存文件".to_string()),
+    };
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("无法定位应用数据目录：{error}"))?;
+    std::fs::create_dir_all(&dir).map_err(|error| format!("创建应用数据目录失败：{error}"))?;
+    Ok(dir.join(file))
+}
+
+#[tauri::command]
+fn offline_cache_read(app: AppHandle, name: String) -> Result<Option<String>, String> {
+    let path = offline_cache_path(&app, &name)?;
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("读取离线缓存失败：{error}")),
+    }
+}
+
+#[tauri::command]
+fn offline_cache_write(app: AppHandle, name: String, contents: String) -> Result<(), String> {
+    let path = offline_cache_path(&app, &name)?;
+    std::fs::write(path, contents).map_err(|error| format!("写入离线缓存失败：{error}"))
 }
 
 fn create_tray_icon() -> Image<'static> {
@@ -66,30 +356,103 @@ fn create_tray_icon() -> Image<'static> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state != ShortcutState::Pressed {
+                        return;
+                    }
+                    let state = app.state::<Mutex<GlobalShortcutState>>();
+                    let state = state.lock().unwrap();
+                    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                    if state.matches(shortcut, "search") {
+                        let _ = app.emit("desktop:navigate", "search-launcher");
+                    } else {
+                        let _ = app.emit("desktop:navigate", "quick-timeline");
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![set_pending_survey_menu])
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .invoke_handler(tauri::generate_handler![
+            set_pending_survey_menu,
+            update_global_shortcut,
+            update_search_shortcut,
+            update_badge,
+            update_tray_todos,
+            update_tray_focus,
+            mini_todos_toggle,
+            mini_todos_navigate,
+            offline_cache_read,
+            offline_cache_write
+        ])
         .setup(|app| {
-            let workspace = MenuItem::with_id(app, MENU_WORKSPACE_ID, "打开工作台", true, None::<&str>)?;
-            let quick_timeline = MenuItem::with_id(app, MENU_QUICK_TIMELINE_ID, "快捷时间轴", true, None::<&str>)?;
-            let fatigue_survey = MenuItem::with_id(app, MENU_FATIGUE_SURVEY_ID, "填写今日日终调查", false, None::<&str>)?;
-            let quit = MenuItem::with_id(app, MENU_QUIT_ID, "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&workspace, &quick_timeline, &fatigue_survey, &quit])?;
-            app.manage(TrayMenuState {
-                fatigue_survey: fatigue_survey.clone(),
-            });
+            app.manage(Mutex::new(TrayDynamicState::default()));
+            app.manage(Mutex::new(GlobalShortcutState::default()));
+            let menu = build_tray_menu(app.handle(), &TrayDynamicState::default())?;
 
-            TrayIconBuilder::with_id("main-tray")
+            TrayIconBuilder::with_id(TRAY_ID)
                 .icon(create_tray_icon())
                 .tooltip("Dayliane")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    MENU_WORKSPACE_ID => navigate_from_tray(app, "workspace"),
-                    MENU_QUICK_TIMELINE_ID => navigate_from_tray(app, "quick-timeline"),
-                    MENU_FATIGUE_SURVEY_ID => navigate_from_tray(app, "fatigue-survey"),
-                    MENU_QUIT_ID => app.exit(0),
-                    _ => {}
+                .on_menu_event(|app, event| {
+                    let id = event.id.as_ref();
+                    match id {
+                        MENU_WORKSPACE_ID => navigate_from_tray(app, "workspace"),
+                        MENU_QUICK_TIMELINE_ID => navigate_from_tray(app, "quick-timeline"),
+                        MENU_FATIGUE_SURVEY_ID => navigate_from_tray(app, "fatigue-survey"),
+                        MENU_CLIPBOARD_SCHEDULE_ID => {
+                            let _ = app.emit("desktop:clipboard-schedule", ());
+                        }
+                        MENU_QUIT_ID => app.exit(0),
+                        FOCUS_TOGGLE_ID => {
+                            let _ = app.emit("desktop:focus-command", serde_json::json!({ "action": "toggle" }));
+                        }
+                        FOCUS_STOP_ID => {
+                            let _ = app.emit("desktop:focus-command", serde_json::json!({ "action": "stop" }));
+                        }
+                        _ => {
+                            let mut parts = id.splitn(3, ':');
+                            match (parts.next(), parts.next(), parts.next()) {
+                                (Some("complete"), Some(kind), Some(raw_id)) => {
+                                    if let Ok(todo_id) = raw_id.parse::<i64>() {
+                                        let _ = app.emit(
+                                            "desktop:complete-todo",
+                                            serde_json::json!({ "kind": kind, "id": todo_id }),
+                                        );
+                                    }
+                                }
+                                (Some("focus"), Some(kind), Some(raw_id)) => {
+                                    if let Ok(todo_id) = raw_id.parse::<i64>() {
+                                        let _ = app.emit(
+                                            "desktop:focus-command",
+                                            serde_json::json!({ "action": "start", "kind": kind, "id": todo_id }),
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {

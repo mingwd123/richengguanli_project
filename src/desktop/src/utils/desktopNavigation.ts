@@ -3,6 +3,7 @@ import type { Notification } from '@web/types'
 export type DesktopNavigationIntent =
   | { kind: 'workspace'; targetRoute?: string }
   | { kind: 'quick-timeline' }
+  | { kind: 'search-launcher' }
   | { kind: 'fatigue-survey'; localDate?: string; notificationId?: number }
   | { kind: 'route'; targetRoute: string; notificationId?: number }
   | { kind: 'refresh' }
@@ -29,10 +30,11 @@ export function notificationNavigationIntent(item: Notification): StoredNotifica
 export function normalizeDesktopNavigationIntent(payload: unknown): DesktopNavigationIntent | null {
   if (payload === 'workspace') return { kind: 'workspace' }
   if (payload === 'quick-timeline') return { kind: 'quick-timeline' }
+  if (payload === 'search-launcher') return { kind: 'search-launcher' }
   if (payload === 'fatigue-survey') return { kind: 'fatigue-survey' }
   if (!payload || typeof payload !== 'object' || !('kind' in payload)) return null
   const intent = payload as DesktopNavigationIntent
-  if (intent.kind === 'workspace' || intent.kind === 'quick-timeline' || intent.kind === 'fatigue-survey' || intent.kind === 'refresh') return intent
+  if (intent.kind === 'workspace' || intent.kind === 'quick-timeline' || intent.kind === 'search-launcher' || intent.kind === 'fatigue-survey' || intent.kind === 'refresh') return intent
   if (intent.kind === 'route' && typeof intent.targetRoute === 'string' && intent.targetRoute.startsWith('/')) return intent
   return null
 }

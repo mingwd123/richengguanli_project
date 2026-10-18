@@ -4,6 +4,7 @@ import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import App from './App.vue'
 import router from './router'
 import { runningInTauri } from './services/native'
+import { initializeOffline } from './services/offline'
 import '@web/style.css'
 import './desktop.css'
 
@@ -21,6 +22,8 @@ if (runningInTauri) {
     }
     return nativeFetch(input, init)
   }
+  // 离线草稿/快照只在主窗口启用；悬浮小窗不注册，避免多 webview 写同一缓存文件。
+  if (!window.location.hash.startsWith('#/mini-todos')) void initializeOffline()
 }
 
 createApp(App)

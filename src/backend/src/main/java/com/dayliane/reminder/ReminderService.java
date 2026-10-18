@@ -1,6 +1,7 @@
 package com.dayliane.reminder;
 
 import com.dayliane.notification.NotificationService;
+import com.dayliane.team.TeamSettingService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,10 +19,12 @@ public class ReminderService {
 
     private final JdbcTemplate jdbc;
     private final NotificationService notificationService;
+    private final TeamSettingService teamSettingService;
 
-    public ReminderService(JdbcTemplate jdbc, NotificationService notificationService) {
+    public ReminderService(JdbcTemplate jdbc, NotificationService notificationService, TeamSettingService teamSettingService) {
         this.jdbc = jdbc;
         this.notificationService = notificationService;
+        this.teamSettingService = teamSettingService;
     }
 
     @Transactional
@@ -90,6 +93,8 @@ public class ReminderService {
         if ("schedule".equals(type)) {
             count = jdbc.queryForObject("select count(*) from schedule where id=? and user_id=? and status='pending' and deleted_at is null", Integer.class, targetId, userId);
         } else if ("team_task".equals(type)) {
+            // 团队模块被关闭时，团队任务提醒直接作废（会被标记为 cancelled），不再打扰用户。
+            if (!teamSettingService.isEnabled()) return false;
             count = jdbc.queryForObject("select count(*) from team_task t join team_task_assignee a on a.task_id=t.id and a.user_id=? and a.is_active=true and a.status in ('pending','accepted') where t.id=? and t.approval_status='approved' and t.status in ('active','unassigned') and t.deleted_at is null", Integer.class, userId, targetId);
         } else {
             return false;

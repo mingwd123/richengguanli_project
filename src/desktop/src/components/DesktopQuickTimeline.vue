@@ -1444,6 +1444,16 @@ watch(() => store.profile?.id, (id, previousId) => {
 watch(() => shell.pendingQuickTarget.value, () => processPendingQuickTarget(), { immediate: true })
 watch(() => activeView.value.kind, () => processPendingQuickTarget())
 watch(() => shell.quickRefreshRevision.value, () => refreshQuickWorkspace())
+// 托盘“从剪贴板记日程”：消费暂存文本并预填到新建日程表单（AI 解析以标题为源文本，可直接点“AI 解析”）
+watch(() => shell.clipboardScheduleText.value, text => {
+  if (!text) return
+  shell.consumeClipboardSchedule()
+  void (async () => {
+    if (activeView.value.kind !== 'create') await openCreateSchedule()
+    if (createKind.value !== 'schedule') await setCreateKind('schedule')
+    createForm.value.title = text
+  })()
+}, { immediate: true })
 watch(todayKey, (value, previous) => {
   if (value !== previous) refreshQuickWorkspace()
 })

@@ -2,12 +2,14 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
+import { useTeamsStore } from '../stores/teams'
 import { formatTime, statusLabel } from '../utils/helpers'
 import type { Team, TeamMember, MyTask } from '../types'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
 const store = useAppStore()
+const teams = useTeamsStore()
 
 const members = ref<TeamMember[]>([])
 const tasks = ref<MyTask[]>([])
@@ -64,7 +66,7 @@ onMounted(loadMembers)
       </div>
     </div>
 
-    <div v-if="!team" class="hint" style="text-align:center;padding:60px 0">团队未找到</div>
+    <div v-if="!team" class="hint" style="text-align:center;padding:60px 0">{{ teams.enabled ? '团队未找到' : '团队模块当前未开放' }}</div>
 
     <template v-else>
       <!-- 团队信息 -->

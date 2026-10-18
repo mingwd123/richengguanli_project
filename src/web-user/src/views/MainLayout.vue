@@ -3,8 +3,10 @@ import { computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
 import { useTicketsStore } from '../stores/tickets'
+import { useTeamsStore } from '../stores/teams'
 import SideNav from '../components/SideNav.vue'
 import ComplianceFooter from '../components/ComplianceFooter.vue'
+import FatigueLevelIntro from '../components/FatigueLevelIntro.vue'
 import { Bell, Moon, Plus, RefreshCw, Sun, UserRound } from 'lucide-vue-next'
 import { getDisplayTimezone } from '../utils/helpers'
 
@@ -12,6 +14,7 @@ const route = useRoute()
 const router = useRouter()
 const store = useAppStore()
 const ticketsStore = useTicketsStore()
+const teamsStore = useTeamsStore()
 let notificationTimer: ReturnType<typeof setInterval> | undefined
 
 function stopNotificationPolling() {
@@ -28,10 +31,16 @@ function startNotificationPolling() {
 function handleVisibilityChange() {
   if (document.visibilityState === 'visible') {
     store.pollNotifications()
-    // 窗口重新聚焦时刷新工单开关（§7.3），关闭模块时及时退出工单页面。
+    // 窗口重新聚焦时刷新功能开关（§7.3），模块被关闭时及时退出对应页面。
     void ticketsStore.loadSettings().then(settings => {
       if (!settings.enabled && route.path.startsWith('/tickets')) {
         store.notify('问题反馈模块当前已关闭')
+        router.push('/')
+      }
+    })
+    void teamsStore.loadSettings().then(settings => {
+      if (!settings.enabled && (route.path.startsWith('/teams') || route.path.startsWith('/tasks'))) {
+        store.notify('团队模块当前已关闭')
         router.push('/')
       }
     })
@@ -41,6 +50,7 @@ function handleVisibilityChange() {
 onMounted(() => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
   void ticketsStore.loadSettings()
+  void teamsStore.loadSettings()
   startNotificationPolling()
 })
 
@@ -93,6 +103,7 @@ function openCreateSchedule() {
           <div class="title-line">
             <h1>{{ routeMeta.title }}</h1>
             <span class="title-description">{{ routeMeta.description }}</span>
+            <FatigueLevelIntro v-if="route.path === '/schedules'" />
           </div>
         </div>
         <div class="top-actions">

@@ -2,6 +2,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
+import { useTeamsStore } from '../stores/teams'
 import { Sparkles } from 'lucide-vue-next'
 import ScheduleLevelControl from '../components/ScheduleLevelControl.vue'
 import { canCorrectTeamTaskAssignee, canDeleteTeamTask, formatTime, countdown, getDisplayTimezone, statusLabel, toDatetimeLocalInTimezone, urgency, zonedDateTimeToIso } from '../utils/helpers'
@@ -20,6 +21,7 @@ const fatigueNames = ['几乎不累', '轻微消耗', '一般', '比较劳累', 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
 const store = useAppStore()
+const teams = useTeamsStore()
 
 const task = ref<TeamTask | null>(null)
 const loading = ref(false)
@@ -245,7 +247,7 @@ onMounted(loadDetail)
 
     <div v-if="loading" class="hint" style="text-align:center;padding:60px 0">加载中...</div>
 
-    <div v-else-if="!task" class="hint" style="text-align:center;padding:60px 0">任务未找到</div>
+    <div v-else-if="!task" class="hint" style="text-align:center;padding:60px 0">{{ teams.enabled ? '任务未找到' : '团队模块当前未开放' }}</div>
 
     <section v-else class="form-card" style="margin-top:16px">
       <div class="section-head">

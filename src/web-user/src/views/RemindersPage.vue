@@ -2,10 +2,12 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
+import { useTeamsStore } from '../stores/teams'
 import { formatTime } from '../utils/helpers'
 import type { PageResult, Reminder } from '../types'
 
 const store = useAppStore()
+const teams = useTeamsStore()
 const router = useRouter()
 const loading = ref(false)
 const page = ref<PageResult<Reminder>>({ list: [], total: 0, page: 1, size: 20 })
@@ -51,7 +53,7 @@ onMounted(() => load())
           <option value="">全部状态</option><option value="pending">待发送</option><option value="paused">已暂停</option><option value="sent">已发送</option><option value="cancelled">已取消</option><option value="failed">发送失败</option>
         </select>
         <select v-model="targetType" aria-label="提醒来源">
-          <option value="">全部来源</option><option value="schedule">个人日程</option><option value="team_task">团队任务</option>
+          <option value="">全部来源</option><option value="schedule">个人日程</option><option v-if="teams.enabled" value="team_task">团队任务</option>
         </select>
       </div>
       <div v-if="loading" class="hint" style="padding:36px;text-align:center">加载中...</div>

@@ -116,7 +116,7 @@ export const useAppStore = defineStore('app', () => {
   const loginForm = reactive<LoginForm>({ account: rememberedLogin?.account || '', password: rememberedLogin?.password || '' })
   const rememberPassword = ref(Boolean(rememberedLogin))
   const registerForm = reactive<RegisterForm>({ email: '', code: '', phone: '', password: '', confirmPassword: '', nickname: '' })
-  const scheduleForm = reactive<ScheduleForm>({ title: '', description: '', groupId: '', groupName: '', timeType: 'point_event', startTime: '', endTime: '', deadlineTime: '', remindAt: '', urgencyLevel: 3, fatigueLevel: 3, rrule: '', excludedDates: [], progressTrackingEnabled: false })
+  const scheduleForm = reactive<ScheduleForm>({ title: '', description: '', groupId: '', groupName: '', timeType: 'point_event', startTime: '', endTime: '', deadlineTime: '', remindAt: '', urgencyLevel: 3, fatigueLevel: 3, expectedMinutes: null, rrule: '', excludedDates: [], progressTrackingEnabled: false })
   const groupForm = reactive({ name: '' })
   const teamForm = reactive({ name: '' })
   const taskForm = reactive<TaskForm>({ teamId: '', groupId: '', title: '', description: '', deadlineTime: '', startTime: '', remindAt: '', assigneeUserIds: [] })
@@ -259,6 +259,13 @@ export const useAppStore = defineStore('app', () => {
     try {
       return ensureCurrentSession(await apiRequest<T>(path, options, attemptedToken))
     } catch (error: any) {
+      // 团队模块被关闭时后端返回业务标识 TEAM_FEATURE_DISABLED：换成用户能读懂的话再抛，
+      // 并打上标记——列表类加载据此静默（模块关闭是已知状态，由导航隐藏与页面空态表达，
+      // 不该在刷新时连弹若干条错误提示），主动操作则照常提示这句话。
+      if (String(error?.message || '').includes('TEAM_FEATURE_DISABLED')) {
+        error.teamModuleDisabled = true
+        error.message = '团队模块当前已关闭'
+      }
       const canRefresh = error.code === 401 && !path.startsWith('/auth/') && !!refreshToken.value
       if (!canRefresh) throw error
       if (requestSession !== sessionRevision) throw error
@@ -613,6 +620,16 @@ export const useAppStore = defineStore('app', () => {
     } catch (e: any) { notify(e.message || '保存疲劳设置失败'); return false }
   }
 
+  /** 冷启动（F6）：首次开启疲劳追踪时的精力水平自评 → 容量初值。 */
+  async function setInitialFatigueCapacity(level: 'low' | 'normal' | 'high') {
+    try {
+      fatigueProfile.value = await request<FatigueProfile>('/fatigue/profile/initial-capacity', { method: 'POST', body: JSON.stringify({ level }) })
+      await loadAll()
+      notify('已按你的精力水平设定初始上限，之后会按每日自评自动校准')
+      return true
+    } catch (e: any) { notify(e.message || '设置初始精力水平失败'); return false }
+  }
+
   async function resetFatigueProfile() {
     try {
       fatigueProfile.value = await request<FatigueProfile>('/fatigue/profile/reset', { method: 'POST' })
@@ -723,7 +740,7 @@ export const useAppStore = defineStore('app', () => {
       if (teams.value[0] && !taskForm.teamId) taskForm.teamId = String(teams.value[0].id)
       return teams.value
     } catch (e: any) {
-      if (isCurrentListRequest(teamPage, listRequest)) notify(e.message || '加载团队失败')
+      if (!e?.teamModuleDisabled && isCurrentListRequest(teamPage, listRequest)) notify(e.message || '加载团队失败')
       return []
     } finally { finishListRequest(teamPage, listRequest) }
   }
@@ -738,7 +755,7 @@ export const useAppStore = defineStore('app', () => {
       syncPage(assignedTaskPage, data)
       return myTasks.value
     } catch (e: any) {
-      if (isCurrentListRequest(assignedTaskPage, listRequest)) notify(e.message || '加载分配给我的任务失败')
+      if (!e?.teamModuleDisabled && isCurrentListRequest(assignedTaskPage, listRequest)) notify(e.message || '加载分配给我的任务失败')
       return []
     } finally { finishListRequest(assignedTaskPage, listRequest) }
   }
@@ -751,7 +768,7 @@ export const useAppStore = defineStore('app', () => {
       teamTaskGroups.value = { ...teamTaskGroups.value, [Number(teamId)]: groups }
       if (String(taskForm.teamId) === String(teamId) && !taskForm.groupId && groups[0]) taskForm.groupId = String(groups[0].id)
       return groups
-    } catch (e: any) { notify(e.message || '加载团队分组失败'); return [] }
+    } catch (e: any) { if (!e?.teamModuleDisabled) notify(e.message || '加载团队分组失败'); return [] }
   }
 
   async function loadCreatedTasks(patch: Partial<ListState> = {}) {
@@ -764,7 +781,7 @@ export const useAppStore = defineStore('app', () => {
       syncPage(createdTaskPage, data)
       return createdTasks.value
     } catch (e: any) {
-      if (isCurrentListRequest(createdTaskPage, listRequest)) notify(e.message || '加载我创建的任务失败')
+      if (!e?.teamModuleDisabled && isCurrentListRequest(createdTaskPage, listRequest)) notify(e.message || '加载我创建的任务失败')
       return []
     } finally { finishListRequest(createdTaskPage, listRequest) }
   }
@@ -784,7 +801,7 @@ export const useAppStore = defineStore('app', () => {
       syncPage(teamTaskPage, data)
       return teamTasks.value
     } catch (e: any) {
-      if (isCurrentListRequest(teamTaskPage, listRequest)) notify(e.message || '加载团队任务失败')
+      if (!e?.teamModuleDisabled && isCurrentListRequest(teamTaskPage, listRequest)) notify(e.message || '加载团队任务失败')
       return []
     } finally { finishListRequest(teamTaskPage, listRequest) }
   }
@@ -871,7 +888,7 @@ export const useAppStore = defineStore('app', () => {
     if (!scheduleForm.groupId) return notify('请先创建分组')
     try {
       await request('/schedules', { method: 'POST', body: JSON.stringify(toSchedulePayload(scheduleForm, profile.value?.timezone)) })
-      Object.assign(scheduleForm, { title: '', description: '', timeType: 'point_event', startTime: '', endTime: '', deadlineTime: '', remindAt: '', urgencyLevel: 3, fatigueLevel: 3, rrule: '', excludedDates: [], progressTrackingEnabled: false })
+      Object.assign(scheduleForm, { title: '', description: '', timeType: 'point_event', startTime: '', endTime: '', deadlineTime: '', remindAt: '', urgencyLevel: 3, fatigueLevel: 3, expectedMinutes: null, rrule: '', excludedDates: [], progressTrackingEnabled: false })
       if (taskGroups.value[0]) scheduleForm.groupId = String(taskGroups.value[0].id)
       await loadAll(); scheduleModalOpen.value = false; notify('日程已创建')
     } catch (e: any) { notify(e.message) }
@@ -1214,7 +1231,7 @@ export const useAppStore = defineStore('app', () => {
     loginForm, registerForm, scheduleForm, groupForm, teamForm, taskForm, joinForm, profileForm, passwordForm, timezoneForm,
     rememberPassword, syncRememberedLogin,
     pendingScheduleCount, activeTaskCount, activeTeam, timelineItems, upcoming, timelineStats, calendarItems, monthDays, loggedIn, aiRecordEnabled,
-    request, aiRequest, openScheduleModal, closeScheduleModal, login, loadRegistrationStatus, register, sendEmailCode, resetPassword, updateEmail, logout, loadAll, loadSchedules, setScheduleViewMode, loadFatigueDaily, loadFatigueProfile, loadFatigueSurveyToday, submitFatigueSurvey, updateFatiguePreferences, resetFatigueProfile, loadFatigueHistory, loadFatigueReport, loadSubscribeToken, resetSubscribeToken, arrangeSchedules, previewFatigue, snoozeFatigueSurvey, skipFatigueSurvey, suppressFatigueAlertsToday, deleteFatigueSurveyHistory, exportFatigueHistory, loadTeams, loadAssignedTasks, loadTeamTaskGroups, loadCreatedTasks, loadTeamTasks, loadNotifications, loadUnreadCount, pollNotifications, loadCalendar,
+    request, aiRequest, openScheduleModal, closeScheduleModal, login, loadRegistrationStatus, register, sendEmailCode, resetPassword, updateEmail, logout, loadAll, loadSchedules, setScheduleViewMode, loadFatigueDaily, loadFatigueProfile, loadFatigueSurveyToday, submitFatigueSurvey, updateFatiguePreferences, setInitialFatigueCapacity, resetFatigueProfile, loadFatigueHistory, loadFatigueReport, loadSubscribeToken, resetSubscribeToken, arrangeSchedules, previewFatigue, snoozeFatigueSurvey, skipFatigueSurvey, suppressFatigueAlertsToday, deleteFatigueSurveyHistory, exportFatigueHistory, loadTeams, loadAssignedTasks, loadTeamTaskGroups, loadCreatedTasks, loadTeamTasks, loadNotifications, loadUnreadCount, pollNotifications, loadCalendar,
     createSchedule, updateSchedule, setScheduleStatus, deleteSchedule, editOccurrence, updateSeries, deleteSeries, moveScheduleGroup, sortSchedules, sortCompletedSchedules,
     createTaskGroup, createTaskGroupByName, updateTaskGroup, deleteTaskGroup, sortTaskGroups,
     createTeam, joinTeam, createTask, taskAction, completeTeamTask, moveTeamTaskGroup, sortTeamTasks, sortCompletedTeamTasks, createTeamTaskGroup, updateTeamTaskGroup, deleteTeamTaskGroup, sortTeamTaskGroups,

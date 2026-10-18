@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app'
 import { useTicketsStore } from '../stores/tickets'
+import { useTeamsStore } from '../stores/teams'
 import {
   CalendarDays,
   LifeBuoy,
@@ -22,6 +23,7 @@ const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
 const ticketsStore = useTicketsStore()
+const teamsStore = useTeamsStore()
 const mobileMoreOpen = ref(false)
 
 const nav = [
@@ -43,7 +45,13 @@ const labels = {
 }
 
 // 功能关闭时隐藏入口；配置加载失败同样隐藏（§7.2/§7.3）。
-const visibleNav = computed(() => nav.filter(item => item.id !== 'tickets' || ticketsStore.enabled))
+// 功能关闭时隐藏入口；配置加载失败同样隐藏。
+// 团队模块的「团队」与「团队任务」两项同属一个开关（工单同理）。
+const visibleNav = computed(() => nav.filter(item => {
+  if (item.id === 'tickets') return ticketsStore.enabled
+  if (item.id === 'teams' || item.id === 'tasks') return teamsStore.enabled
+  return true
+}))
 
 function isActive(item: typeof nav[number]) {
   if (item.route === '/') return route.path === '/'
@@ -86,7 +94,7 @@ function handleLogout() {
         </span>
       </button>
       <button
-        :class="['mobile-more-button', { active: nav.filter(item => !item.mobilePrimary).some(isActive) }]"
+        :class="['mobile-more-button', { active: visibleNav.filter(item => !item.mobilePrimary).some(isActive) }]"
         title="更多"
         aria-label="更多导航"
         :aria-expanded="mobileMoreOpen"
@@ -110,7 +118,7 @@ function handleLogout() {
     </div>
     <div v-if="mobileMoreOpen" class="mobile-more-backdrop" @click="mobileMoreOpen = false"></div>
     <section v-if="mobileMoreOpen" class="mobile-more-menu" aria-label="更多导航">
-      <button v-for="item in nav.filter(entry => !entry.mobilePrimary)" :key="item.id" :class="{ active: isActive(item) }" @click="navigate(item)">
+      <button v-for="item in visibleNav.filter(entry => !entry.mobilePrimary)" :key="item.id" :class="{ active: isActive(item) }" @click="navigate(item)">
         <component :is="item.icon" :size="18" />
         <span>{{ item.label }}</span>
         <span v-if="item.id === 'notifications' && store.today.unreadNotificationCount" class="nav-badge">{{ Math.min(store.today.unreadNotificationCount, 99) }}</span>

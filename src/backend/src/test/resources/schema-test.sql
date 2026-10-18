@@ -41,6 +41,7 @@ DROP TABLE IF EXISTS ticket_attachment;
 DROP TABLE IF EXISTS ticket_message;
 DROP TABLE IF EXISTS ticket;
 DROP TABLE IF EXISTS ticket_setting;
+DROP TABLE IF EXISTS team_setting;
 DROP TABLE IF EXISTS task_group;
 DROP TABLE IF EXISTS team_member;
 DROP TABLE IF EXISTS team;
@@ -170,6 +171,8 @@ CREATE TABLE schedule (
   series_id VARCHAR(36),
   occurrence_date DATE,
   progress_tracking_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  expected_minutes INT,
+  fatigue_level_source VARCHAR(20) NOT NULL DEFAULT 'user',
   progress_percent DECIMAL(6,3) NOT NULL DEFAULT 0,
   progress_completed_date DATE,
   deleted_at DATETIME,
@@ -346,6 +349,7 @@ CREATE TABLE user_fatigue_profile (
   survey_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   survey_time TIME NOT NULL DEFAULT '21:30:00',
   capacity_locked BOOLEAN NOT NULL DEFAULT FALSE,
+  initial_capacity_source VARCHAR(20) NULL,
   data_revision BIGINT NOT NULL DEFAULT 0,
   last_calibrated_at DATETIME,
   last_weight_calibrated_at DATETIME,
@@ -364,6 +368,7 @@ CREATE TABLE fatigue_daily_summary (
   timezone_snapshot VARCHAR(64) NOT NULL,
   planned_load DECIMAL(10,3) NOT NULL DEFAULT 0,
   completed_load DECIMAL(10,3) NOT NULL DEFAULT 0,
+  capacity_snapshot DECIMAL(10,3) NULL,
   predicted_score SMALLINT NOT NULL DEFAULT 0,
   pending_count INT NOT NULL DEFAULT 0,
   completed_count INT NOT NULL DEFAULT 0,
@@ -389,6 +394,7 @@ CREATE TABLE fatigue_survey (
   model_eligible BOOLEAN NOT NULL DEFAULT FALSE,
   ineligible_reason VARCHAR(100),
   learning_weight DECIMAL(4,3) NOT NULL DEFAULT 1,
+  duration_snapshot INT NULL,
   completed_level_counts JSON,
   algorithm_version INT NOT NULL DEFAULT 1,
   submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -658,3 +664,17 @@ CREATE TABLE ticket_idempotency (
 
 CREATE INDEX idx_ticket_idempotency_created ON ticket_idempotency(created_at);
 DROP TABLE IF EXISTS ai_quota_override;
+
+-- ==================== 团队模块开关（V33） ====================
+
+CREATE TABLE team_setting (
+  id TINYINT NOT NULL PRIMARY KEY,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  version BIGINT NOT NULL DEFAULT 0,
+  updated_by BIGINT,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT chk_team_setting_singleton CHECK (id = 1)
+);
+
+INSERT INTO team_setting (id, enabled) VALUES (1, TRUE);

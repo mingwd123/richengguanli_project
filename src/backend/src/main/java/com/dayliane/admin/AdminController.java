@@ -2,6 +2,7 @@ package com.dayliane.admin;
 
 import com.dayliane.auth.AuthService;
 import com.dayliane.common.ApiResponse;
+import com.dayliane.team.TeamSettingService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
@@ -13,13 +14,33 @@ import java.util.Map;
 public class AdminController {
     private final AdminService adminService;
     private final AuthService authService;
+    private final TeamSettingService teamSettingService;
     private final boolean trustForwardedHeaders;
 
-    public AdminController(AdminService adminService, AuthService authService,
+    public AdminController(AdminService adminService, AuthService authService, TeamSettingService teamSettingService,
                            @Value("${app.http.trust-forwarded-headers:false}") boolean trustForwardedHeaders) {
         this.adminService = adminService;
         this.authService = authService;
+        this.teamSettingService = teamSettingService;
         this.trustForwardedHeaders = trustForwardedHeaders;
+    }
+
+    /** 团队模块开关：管理端读取，不要求超管（普通管理员也需要看到当前状态）。 */
+    @GetMapping("/teams/settings")
+    public ApiResponse<Map<String, Object>> teamSettings(HttpServletRequest request) {
+        authService.requireAdmin(request.getHeader("Authorization"));
+        return ApiResponse.success(teamSettingService.current());
+    }
+
+    /** 团队模块开关：仅超级管理员可切换，切换写入管理操作日志。 */
+    @PutMapping("/teams/settings")
+    public ApiResponse<Map<String, Object>> updateTeamSettings(HttpServletRequest request, @RequestBody Map<String, Object> body) {
+        long adminId = authService.requireAdmin(request.getHeader("Authorization"));
+        adminService.requireSuperAdmin(adminId);
+        if (!body.containsKey("enabled")) throw new com.dayliane.common.BusinessException(400, "enabled is required");
+        boolean enabled = Boolean.TRUE.equals(body.get("enabled"));
+        return ApiResponse.success(teamSettingService.update(enabled, adminId,
+                request.getRemoteAddr(), request.getHeader("User-Agent")));
     }
 
     @PostMapping("/auth/login")

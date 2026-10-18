@@ -12,10 +12,44 @@ import java.util.Map;
 
 final class FatigueModelCalibrator {
     static final BigDecimal DEFAULT_CAPACITY = BigDecimal.valueOf(18);
+    /** 分数口径的对外上限：界面上"单日承受上限 = 100 分"。 */
+    static final int LIMIT_SCORE = 100;
     private static final double[] DEFAULT_WEIGHTS = {1, 2, 3, 5, 8};
-    private static final int MIN_CAPACITY_DAYS = 7;
+    /**
+     * 阶段 2（2026-10-02）下调启动门槛：容量校准与权重拟合的样本要求过高，
+     * 真实使用中普通账号长期停在默认参数（实测有效调查 0 条），闭环实际不闭合。
+     * 下调后仍由「小步长 + 加权中位数 + 岭回归向默认值收缩」保证稳定性。
+     */
+    private static final int MIN_CAPACITY_DAYS = 3;
     private static final int PERSONALIZED_DAYS = 21;
-    private static final int MIN_WEIGHT_DAYS = 30;
+    private static final int MIN_WEIGHT_DAYS = 21;
+    private static final int MIN_WEIGHT_SPAN_DAYS = 21;
+    private static final int MIN_DAYS_PER_LEVEL = 2;
+    /** 前若干次校准使用 CONSERVATIVE_STEP（±5%），之后用 NORMAL_STEP（±10%）。 */
+    private static final int CONSERVATIVE_STEP_STEPS = 3;
+    private static final double CONSERVATIVE_STEP = .05;
+    private static final double NORMAL_STEP = .10;
+
+    /** 阈值对外暴露给进度展示使用，避免界面与算法各写一份常量导致口径漂移。 */
+    static int minCapacityDays() {
+        return MIN_CAPACITY_DAYS;
+    }
+
+    static int personalizedDays() {
+        return PERSONALIZED_DAYS;
+    }
+
+    static int minWeightDays() {
+        return MIN_WEIGHT_DAYS;
+    }
+
+    static int minWeightSpanDays() {
+        return MIN_WEIGHT_SPAN_DAYS;
+    }
+
+    static int minDaysPerLevel() {
+        return MIN_DAYS_PER_LEVEL;
+    }
 
     private FatigueModelCalibrator() {
     }
@@ -34,8 +68,10 @@ final class FatigueModelCalibrator {
         BigDecimal capacity = capacityLocked ? currentCapacity : DEFAULT_CAPACITY;
 
         if (learningEnabled && !capacityLocked) {
+            int calibrationSteps = 0;
             for (int index = 0; index < ordered.size(); index++) {
                 if (index + 1 < MIN_CAPACITY_DAYS) continue;
+                calibrationSteps++;
                 int from = Math.max(0, index - 27);
                 List<WeightedValue> candidates = new ArrayList<>();
                 int windowSize = index - from + 1;
@@ -51,7 +87,7 @@ final class FatigueModelCalibrator {
                     candidates.add(new WeightedValue(candidate, sample.learningWeight().doubleValue() * recency));
                 }
                 BigDecimal median = weightedMedian(candidates);
-                capacity = boundedCapacityStep(capacity, median);
+                capacity = boundedCapacityStep(capacity, median, calibrationSteps <= CONSERVATIVE_STEP_STEPS);
                 capacityAfter.put(ordered.get(index).localDate(), capacity);
             }
         }
@@ -83,26 +119,29 @@ final class FatigueModelCalibrator {
         return ordered.get(ordered.size() - 1).value();
     }
 
-    private static BigDecimal boundedCapacityStep(BigDecimal current, BigDecimal candidate) {
+    private static BigDecimal boundedCapacityStep(BigDecimal current, BigDecimal candidate, boolean conservative) {
+        double step = conservative ? CONSERVATIVE_STEP : NORMAL_STEP;
+        BigDecimal upper = BigDecimal.valueOf(1 + step);
+        BigDecimal lower = BigDecimal.valueOf(1 - step);
         BigDecimal smoothed = current.multiply(BigDecimal.valueOf(.85))
                 .add(candidate.multiply(BigDecimal.valueOf(.15)));
         return smoothed
-                .max(current.multiply(BigDecimal.valueOf(.9)))
-                .min(current.multiply(BigDecimal.valueOf(1.1)))
+                .max(current.multiply(lower))
+                .min(current.multiply(upper))
                 .max(BigDecimal.valueOf(5))
                 .min(BigDecimal.valueOf(60))
                 .setScale(3, RoundingMode.HALF_UP);
     }
 
     private static boolean weightFitEligible(List<Sample> samples) {
-        if (samples.size() < MIN_WEIGHT_DAYS || spanDays(samples) < 27) return false;
+        if (samples.size() < MIN_WEIGHT_DAYS || spanDays(samples) < MIN_WEIGHT_SPAN_DAYS) return false;
         int[] daysByLevel = new int[5];
         for (Sample sample : samples) {
             for (int index = 0; index < 5; index++) {
                 if (sample.levelCounts()[index] > 0) daysByLevel[index]++;
             }
         }
-        for (int days : daysByLevel) if (days < 5) return false;
+        for (int days : daysByLevel) if (days < MIN_DAYS_PER_LEVEL) return false;
         return true;
     }
 
@@ -160,8 +199,9 @@ final class FatigueModelCalibrator {
 
     private static void constrainWeights(double[] weights) {
         for (int index = 0; index < weights.length; index++) {
-            double lower = DEFAULT_WEIGHTS[index] * .7D;
-            double upper = DEFAULT_WEIGHTS[index] * 1.3D;
+            // F10（阶段 4）：幅度由 ±30% 放宽到 ±45%。岭回归本身向默认值收缩，放宽后仍不会过拟合。
+            double lower = DEFAULT_WEIGHTS[index] * .55D;
+            double upper = DEFAULT_WEIGHTS[index] * 1.45D;
             weights[index] = Math.max(lower, Math.min(upper, weights[index]));
         }
         for (int index = 1; index < weights.length; index++) {

@@ -133,6 +133,191 @@ export async function setPendingSurveyTray(pending: boolean) {
   }
 }
 
+export async function autostartIsEnabled() {
+  if (!runningInTauri) return false
+  try {
+    const { isEnabled } = await import('@tauri-apps/plugin-autostart')
+    return await isEnabled()
+  } catch {
+    return false
+  }
+}
+
+export async function setAutostartEnabled(enabled: boolean) {
+  if (!runningInTauri) return false
+  try {
+    const { enable, disable } = await import('@tauri-apps/plugin-autostart')
+    if (enabled) await enable()
+    else await disable()
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Returns an empty string on success, otherwise a user-facing error message. */
+export async function updateGlobalShortcut(shortcut: string) {
+  if (!runningInTauri) return '仅桌面应用支持全局快捷键'
+  try {
+    await invoke('update_global_shortcut', { shortcut })
+    return ''
+  } catch (error) {
+    return typeof error === 'string' ? error : '快捷键注册失败'
+  }
+}
+
+/** 搜索启动器快捷键（默认 Ctrl+Alt+K）。 */
+export async function updateSearchShortcut(shortcut: string) {
+  if (!runningInTauri) return '仅桌面应用支持全局快捷键'
+  try {
+    await invoke('update_search_shortcut', { shortcut })
+    return ''
+  } catch (error) {
+    return typeof error === 'string' ? error : '快捷键注册失败'
+  }
+}
+
+/** 悬浮迷你待办窗口：懒创建，关闭即销毁。 */
+export async function setMiniTodosVisible(visible: boolean) {
+  if (!runningInTauri) return false
+  try {
+    await invoke('mini_todos_toggle', { show: visible })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 悬浮窗跳转：唤起主窗口并转发导航意图（路由路径或 "quick-timeline"）。 */
+export async function miniTodosNavigate(target: string) {
+  if (!runningInTauri) return
+  try {
+    await invoke('mini_todos_navigate', { target })
+  } catch {
+    // Navigation remains optional when the main window is unavailable.
+  }
+}
+
+export interface TrayTodoPayload {
+  id: number
+  kind: 'schedule' | 'team_task'
+  title: string
+  countdown: string
+}
+
+export interface TrayFocusPayload {
+  running: boolean
+  paused: boolean
+  label: string
+}
+
+/** 推送最近待办到托盘菜单（倒计时 + 快速完成/专注入口）。 */
+export async function updateTrayTodos(todos: TrayTodoPayload[]) {
+  if (!runningInTauri) return
+  try {
+    await invoke('update_tray_todos', { todos })
+  } catch {
+    // Tray sync is best-effort.
+  }
+}
+
+/** 推送专注状态到托盘菜单；null 表示未在专注。 */
+export async function updateTrayFocus(focus: TrayFocusPayload | null) {
+  if (!runningInTauri) return
+  try {
+    await invoke('update_tray_focus', { focus })
+  } catch {
+    // Tray sync is best-effort.
+  }
+}
+
+export interface TrayCompleteTodoPayload {
+  kind: 'schedule' | 'team_task'
+  id: number
+}
+
+export interface TrayFocusCommandPayload {
+  action: 'start' | 'toggle' | 'stop'
+  kind?: 'schedule' | 'team_task'
+  id?: number
+}
+
+/** 托盘"完成：xxx"菜单项点击。 */
+export async function listenTrayCompleteTodo(handler: (payload: TrayCompleteTodoPayload) => void) {
+  if (!runningInTauri) return () => {}
+  return listen<TrayCompleteTodoPayload>('desktop:complete-todo', event => handler(event.payload))
+}
+
+/** 托盘专注菜单命令（start/toggle/stop）。 */
+export async function listenTrayFocusCommand(handler: (payload: TrayFocusCommandPayload) => void) {
+  if (!runningInTauri) return () => {}
+  return listen<TrayFocusCommandPayload>('desktop:focus-command', event => handler(event.payload))
+}
+
+/** 专注开始/结束等主动提示（不走通知中心，直接发原生通知）。 */
+export async function sendPlainNotification(title: string, body: string) {
+  if (!runningInTauri) return false
+  try {
+    const plugin = await import('@tauri-apps/plugin-notification')
+    const granted = (await plugin.isPermissionGranted()) || (await plugin.requestPermission()) === 'granted'
+    if (!granted) return false
+    plugin.sendNotification({ title, body })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 未读/逾期角标：托盘 tooltip 全平台更新，任务栏角标在支持的平台生效。 */
+export async function updateBadge(unread: number, overdue: number) {
+  if (!runningInTauri) return
+  try {
+    await invoke('update_badge', { unread, overdue })
+  } catch {
+    // Badge sync is best-effort.
+  }
+}
+
+/** 读取剪贴板文本（托盘"从剪贴板记日程"）。 */
+export async function readClipboardText() {
+  if (!runningInTauri) return ''
+  try {
+    const plugin = await import('@tauri-apps/plugin-clipboard-manager')
+    return (await plugin.readText()) || ''
+  } catch {
+    return ''
+  }
+}
+
+/** 托盘"从剪贴板记日程"菜单项点击。 */
+export async function listenClipboardSchedule(handler: () => void) {
+  if (!runningInTauri) return () => {}
+  return listen('desktop:clipboard-schedule', () => handler())
+}
+
+export type OfflineCacheName = 'snapshots' | 'drafts'
+
+/** 离线缓存读取（Rust 本地文件，app_data_dir）。 */
+export async function offlineCacheRead(name: OfflineCacheName): Promise<string | null> {
+  if (!runningInTauri) return null
+  try {
+    return await invoke<string | null>('offline_cache_read', { name })
+  } catch {
+    return null
+  }
+}
+
+/** 离线缓存写入；失败静默（缓存是锦上添花）。 */
+export async function offlineCacheWrite(name: OfflineCacheName, contents: string) {
+  if (!runningInTauri) return false
+  try {
+    await invoke('offline_cache_write', { name, contents })
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function showMainWindow() {
   const window = currentWindow()
   if (!window) return

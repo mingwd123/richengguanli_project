@@ -1,29 +1,62 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Bell, Moon, Plus, RefreshCw, Sun } from 'lucide-vue-next'
+import { Bell, CloudOff, Moon, Plus, RefreshCw, Sun } from 'lucide-vue-next'
 import SideNav from '@web/components/SideNav.vue'
 import { useAppStore } from '@web/stores/app'
 import type { Notification } from '@web/types'
-import { getDisplayTimezone } from '@web/utils/helpers'
+import { countdown, getDisplayTimezone, isOverdue, primaryTime } from '@web/utils/helpers'
 import {
+  listenClipboardSchedule,
   listenForDesktopNavigation,
+  listenTrayCompleteTodo,
+  listenTrayFocusCommand,
   nativeNotificationGranted,
+  readClipboardText,
   sendNativeNotification,
   setPendingSurveyTray,
+  updateBadge,
+  updateTrayTodos,
+  type TrayTodoPayload,
 } from '../services/native'
 import { useDesktopShell } from '../stores/desktopShell'
+import { useFocus } from '../stores/focus'
+import {
+  hydrateSnapshotIfOffline,
+  initializeOffline,
+  offlineMode,
+  pendingCount,
+  scheduleSnapshotSave,
+  setOfflineSyncedCallback,
+  syncing as offlineSyncing,
+} from '../services/offline'
 import DesktopQuickTimeline from '../components/DesktopQuickTimeline.vue'
+import DesktopSearchLauncher from '../components/DesktopSearchLauncher.vue'
+import DesktopOfflineDrafts from '../components/DesktopOfflineDrafts.vue'
 import type { DesktopNavigationIntent, StoredNotificationNavigation } from '../utils/desktopNavigation'
 
 const route = useRoute()
 const router = useRouter()
 const store = useAppStore()
 const shell = useDesktopShell()
+const focus = useFocus()
 const SHOWN_NATIVE_IDS_KEY = 'dayliane_desktop_notice_ids'
 let notificationTimer: ReturnType<typeof setInterval> | undefined
+let trayTodosTimer: ReturnType<typeof setInterval> | undefined
 let stopDesktopNavigation: (() => void | Promise<void>) | undefined
+let stopTrayComplete: (() => void | Promise<void>) | undefined
+let stopTrayFocus: (() => void | Promise<void>) | undefined
+let stopClipboardSchedule: (() => void | Promise<void>) | undefined
+let stopStoreSubscribe: (() => void) | undefined
 let refreshPromise: Promise<void> | null = null
+
+const draftsOpen = ref(false)
+const offlineChipVisible = computed(() => offlineMode.value || pendingCount.value > 0)
+const offlineChipText = computed(() => {
+  if (offlineSyncing.value) return '同步中…'
+  if (offlineMode.value) return pendingCount.value ? `离线 · ${pendingCount.value} 条待同步` : '离线模式'
+  return `${pendingCount.value} 条待同步`
+})
 
 const routeMeta = computed(() => {
   const map: Record<string, { title: string; description: string }> = {
@@ -61,6 +94,8 @@ function openCreateSchedule() {
 
 async function deliverNativeNotifications(items: Notification[]) {
   if (!shell.nativeNotificationsEnabled.value || !(await nativeNotificationGranted())) return
+  // 专注（工作段）期间抑制提醒类原生通知，避免被打断；专注自身的阶段提示走独立通道
+  if (focus.running.value && focus.phase.value === 'work' && focus.suppressNotifications.value) return
   let shownIds: Set<number>
   try {
     shownIds = new Set(JSON.parse(localStorage.getItem(SHOWN_NATIVE_IDS_KEY) || '[]') as number[])
@@ -87,8 +122,14 @@ async function refreshDesktopState() {
   refreshPromise = (async () => {
     await Promise.allSettled([pollNotifications(), store.loadFatigueSurveyToday()])
     await setPendingSurveyTray(Boolean(store.fatigueSurveyToday?.pending))
+    syncTrayTodos()
+    syncBadge()
     shell.requestQuickRefresh()
-  })().finally(() => { refreshPromise = null })
+  })().finally(() => {
+    refreshPromise = null
+    // 后端不可达且本地无数据时，回退到当天快照渲染
+    hydrateSnapshotIfOffline()
+  })
   return refreshPromise
 }
 
@@ -104,6 +145,12 @@ async function handleDesktopNavigation(intent: DesktopNavigationIntent) {
   if (intent.kind === 'quick-timeline') {
     shell.requestQuickTarget({ kind: 'timeline' })
     await shell.setQuickTimeline(true)
+    return
+  }
+  if (intent.kind === 'search-launcher') {
+    const switched = await shell.setQuickTimeline(false)
+    if (switched === false) return
+    shell.openSearchLauncher()
     return
   }
   if (intent.kind === 'fatigue-survey') {
@@ -130,25 +177,117 @@ function handleNotificationButton() {
   router.push('/notifications')
 }
 
+/** 最近待办（后端已物化重复实例），按主时间升序，供托盘倒计时与快速完成/专注。 */
+function buildTrayTodos(): TrayTodoPayload[] {
+  const schedules = (store.today?.personalSchedules || [])
+    .filter(item => item.status === 'pending')
+    .map(item => ({
+      id: item.id,
+      kind: 'schedule' as const,
+      title: item.title,
+      time: primaryTime(item),
+      timeType: item.timeType,
+      overdue: isOverdue(item),
+    }))
+  const tasks = (store.today?.teamTasks || [])
+    .filter(task => task.assignStatus !== 'completed' && task.status !== 'completed' && task.status !== 'cancelled')
+    .map(task => ({
+      id: task.id,
+      kind: 'team_task' as const,
+      title: task.title,
+      time: primaryTime(task),
+      timeType: undefined,
+      overdue: false,
+    }))
+  return [...schedules, ...tasks]
+    .sort((a, b) => a.time.localeCompare(b.time))
+    .slice(0, 3)
+    .map(item => ({
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      countdown: countdown(item.time, item.timeType),
+    }))
+}
+
+function syncTrayTodos() {
+  void updateTrayTodos(buildTrayTodos())
+}
+
+/** 角标：未读通知数 + 今日逾期日程数（托盘 tooltip，支持的平台叠加任务栏角标）。 */
+function syncBadge() {
+  const unread = store.today?.unreadNotificationCount || 0
+  const overdue = (store.today?.personalSchedules || [])
+    .filter(item => item.status === 'pending' && isOverdue(item)).length
+  void updateBadge(unread, overdue)
+}
+
+/** 托盘“从剪贴板记日程”：读取剪贴板文本并预填到快速录入。 */
+async function handleClipboardSchedule() {
+  const text = (await readClipboardText()).trim()
+  if (!text) return
+  shell.requestClipboardSchedule(text)
+  await shell.setQuickTimeline(true)
+}
+
+async function handleTrayCompleteTodo(payload: { kind: 'schedule' | 'team_task'; id: number }) {
+  if (payload.kind === 'schedule') {
+    await store.setScheduleStatus({ id: payload.id }, 'complete')
+  } else {
+    const task = (store.today?.teamTasks || []).find(item => item.id === payload.id)
+    if (task) await store.completeTeamTask(task)
+  }
+  syncTrayTodos()
+}
+
+function handleTrayFocusCommand(payload: { action: 'start' | 'toggle' | 'stop'; kind?: 'schedule' | 'team_task'; id?: number }) {
+  if (payload.action === 'toggle') return focus.toggle()
+  if (payload.action === 'stop') return focus.stop()
+  const todo = buildTrayTodos().find(item => item.kind === payload.kind && item.id === payload.id)
+  if (todo) focus.start({ kind: todo.kind, id: todo.id, title: todo.title })
+}
+
 onMounted(async () => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
   window.addEventListener('online', handleOnline)
+  // 离线支持：先初始化（幂等），离线冷启动时用当天快照水合，再进入常规刷新
+  await initializeOffline()
+  hydrateSnapshotIfOffline()
+  setOfflineSyncedCallback(() => refreshDesktopState())
+  stopStoreSubscribe = store.$subscribe(() => scheduleSnapshotSave())
   stopDesktopNavigation = await listenForDesktopNavigation(handleDesktopNavigation)
+  stopTrayComplete = await listenTrayCompleteTodo(payload => void handleTrayCompleteTodo(payload))
+  stopTrayFocus = await listenTrayFocusCommand(handleTrayFocusCommand)
+  stopClipboardSchedule = await listenClipboardSchedule(() => void handleClipboardSchedule())
   refreshDesktopState()
   notificationTimer = setInterval(refreshDesktopState, 45_000)
+  syncTrayTodos()
+  syncBadge()
+  // 倒计时文案随时间变化，每 60s 用当前数据重算（不发网络请求）
+  trayTodosTimer = setInterval(syncTrayTodos, 60_000)
 })
 
 onUnmounted(() => {
   if (notificationTimer) clearInterval(notificationTimer)
+  if (trayTodosTimer) clearInterval(trayTodosTimer)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   window.removeEventListener('online', handleOnline)
   void stopDesktopNavigation?.()
+  void stopTrayComplete?.()
+  void stopTrayFocus?.()
+  void stopClipboardSchedule?.()
+  stopStoreSubscribe?.()
+  setOfflineSyncedCallback(null)
   void setPendingSurveyTray(false)
+  void updateTrayTodos([])
+  void updateBadge(0, 0)
 })
 </script>
 
 <template>
   <main :class="['app-frame', 'desktop-app-frame', { 'desktop-quick-layout': shell.quickTimeline.value }]">
+    <DesktopSearchLauncher v-if="shell.searchLauncherOpen.value" @close="shell.closeSearchLauncher" />
+    <DesktopOfflineDrafts v-if="draftsOpen" @close="draftsOpen = false" />
     <DesktopQuickTimeline v-if="shell.quickTimeline.value" />
     <template v-else>
       <SideNav />
@@ -162,7 +301,16 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="top-actions">
-          <button class="icon-button" :title="store.theme === 'dark' ? '切换到日间模式' : '切换到夜间模式'" @click="store.toggleTheme">
+          <button
+            v-if="offlineChipVisible"
+            :class="['icon-button', 'desktop-offline-chip', { 'is-offline': offlineMode }]"
+            :title="offlineMode ? '离线模式：查看草稿队列' : '查看待同步草稿'"
+            @click="draftsOpen = true"
+          >
+            <CloudOff :size="18" />
+            <span class="desktop-offline-chip-text">{{ offlineChipText }}</span>
+          </button>
+          <button class="icon-button" :title="store.theme === 'dark' ? '切换到日间模式' : '切换到夜间模式'" @click="shell.toggleThemeManual">
             <Sun v-if="store.theme === 'dark'" :size="18" />
             <Moon v-else :size="18" />
           </button>

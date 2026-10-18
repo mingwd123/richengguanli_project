@@ -69,10 +69,13 @@ public class NotificationService {
         return n == null ? 0 : n;
     }
 
-    /** 工单通知对用户可见的条件：模块开启，且关联工单未被隐藏（计划 §八）。 */
+    /** 工单与团队通知对用户可见的条件：对应模块开启（工单还要求未被隐藏）（计划 §八）。 */
     private static final String USER_NOTIFICATION_VISIBILITY =
             " and not (type='ticket' and (not exists (select 1 from ticket_setting ts where ts.id=1 and ts.enabled = true)"
-            + " or exists (select 1 from ticket tk where tk.id = notification.related_id and tk.hidden_at is not null)))";
+            + " or exists (select 1 from ticket tk where tk.id = notification.related_id and tk.hidden_at is not null)))"
+            // 团队模块关闭时，团队任务相关通知一并隐藏，避免点进去是 503 的死链。
+            + " and not (related_type='team_task'"
+            + " and not exists (select 1 from team_setting ts where ts.id=1 and ts.enabled = true))";
 
     public Map<String, Object> preferences(long userId) {
         List<Map<String, Object>> rows = jdbc.query("select browser_enabled browserEnabled,task_assigned_enabled taskAssignedEnabled,task_status_enabled taskStatusEnabled,reminder_enabled reminderEnabled,fatigue_alert_enabled fatigueAlertEnabled,fatigue_survey_enabled fatigueSurveyEnabled,quiet_start_time quietStartTime,quiet_end_time quietEndTime from notification_preference where user_id=?", (rs, i) -> {

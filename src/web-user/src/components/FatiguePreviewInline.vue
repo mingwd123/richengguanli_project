@@ -23,7 +23,7 @@ function stateLabel(level: string) {
       <article v-for="item in preview.dates" :key="item.localDate">
         <span>{{ item.localDate }}</span>
         <div><strong>{{ item.before.predictedScore }}</strong><i>→</i><strong :class="{ elevated: item.after.predictedScore >= 70 }">{{ item.after.predictedScore }} 分</strong></div>
-        <small>{{ item.after.plannedLoad }} / {{ item.after.capacity75 }} 点 · {{ stateLabel(item.after.level) }}</small>
+        <small>占上限 {{ item.after.predictedScore }}% · {{ stateLabel(item.after.level) }}</small>
         <p v-if="item.warning">{{ item.warning }}</p>
       </article>
     </div>

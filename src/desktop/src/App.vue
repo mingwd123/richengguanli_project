@@ -7,15 +7,19 @@ import { useDesktopShell } from './stores/desktopShell'
 
 const store = useAppStore()
 const shell = useDesktopShell()
+// 悬浮迷你待办是独立窗口：裸渲染，不初始化主窗口壳（避免窗口尺寸/自启等操作误伤小窗）
+const isMiniTodosWindow = window.location.hash.startsWith('#/mini-todos')
 
 onMounted(() => {
+  if (isMiniTodosWindow) return
   shell.initialize()
   if (store.loggedIn) store.loadAll()
 })
 </script>
 
 <template>
-  <div class="desktop-root">
+  <router-view v-if="isMiniTodosWindow" />
+  <div v-else class="desktop-root">
     <DesktopTitleBar />
     <div class="desktop-viewport">
       <router-view />

@@ -34,6 +34,10 @@ export interface Schedule {
   fatigueLevel: ScheduleLevel
   fatigueLabel: string
   fatigueWeight: number
+  /** 疲劳等级来源：user（手选）/ duration_estimated（按预计时长推断）/ default（未提供）。 */
+  fatigueLevelSource?: 'user' | 'duration_estimated' | 'default' | string
+  /** 预计投入时长（分钟，可选）。 */
+  expectedMinutes?: number | null
   completedAt: string
   completedFatigueLevel: ScheduleLevel | null
   completedFatigueWeight: number | null
@@ -403,7 +407,10 @@ export interface ScheduleForm {
   deadlineTime: string
   remindAt: string
   urgencyLevel: ScheduleLevel
-  fatigueLevel: ScheduleLevel
+  /** 疲劳等级：可为 null（未设置 → 由预计投入时长推断，阶段 3 / F5）。 */
+  fatigueLevel: ScheduleLevel | null
+  /** 预计投入时长（分钟，可选）。 */
+  expectedMinutes?: number | null
   rrule?: string
   excludedDates?: string[]
   progressTrackingEnabled?: boolean
@@ -454,6 +461,24 @@ export interface ScheduleListResult extends PageResult<Schedule> {
   revision: string
 }
 
+export interface FatigueLearningProgress {
+  capacity: { samples: number; threshold: number; met: boolean }
+  weight: {
+    samples: number
+    sampleThreshold: number
+    spanDays: number
+    spanThreshold: number
+    levels: Array<{ level: number; days: number; threshold: number; met: boolean }>
+    met: boolean
+  }
+  stage: string
+  stageThresholdDays: number
+  capacityLocked: boolean
+  learningEnabled: boolean
+  /** F9：自评分布长期集中（信息量低），学习会变慢。 */
+  lowInformation?: boolean
+}
+
 export interface FatigueProfile {
   userId: number
   level1Weight: number
@@ -462,6 +487,8 @@ export interface FatigueProfile {
   level4Weight: number
   level5Weight: number
   capacity75: number
+  /** 对外统一口径：单日承受上限（固定 100 分）。界面不再从容量点数自行推算。 */
+  limitScore: number
   modelStage: 'default' | 'calibrating' | 'personalized' | string
   validSurveyDays: number
   algorithmVersion: number
@@ -478,6 +505,7 @@ export interface FatigueProfile {
   alertSuppressedDate: string
   alertSuppressedBand: string
   weights: Record<string, number>
+  learningProgress?: FatigueLearningProgress
   confidence: 'low' | 'medium' | 'high' | string
   featureEnabled: boolean
   alertsFeatureEnabled: boolean
@@ -499,6 +527,8 @@ export interface FatigueDailySummary {
   pendingCount: number
   completedCount: number
   capacity75: number
+  /** 对外统一口径的单日上限（100 分）。 */
+  limitScore?: number
   level: string
   modelStage: string
   confidence: string
@@ -565,6 +595,8 @@ export interface FatigueHistoryItem {
   plannedLoad: number
   completedLoad: number
   predictedScore: number
+  /** 已完成负荷按当日容量快照折算后的分数（与 predictedScore 同口径）。 */
+  completedScore?: number
   actualScore?: number
   pendingCount: number
   completedCount: number

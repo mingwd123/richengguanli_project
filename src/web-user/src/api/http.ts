@@ -6,6 +6,22 @@ declare global {
   }
 }
 
+export type OfflineMutationRequest = { method: string; path: string; body?: string }
+type OfflineMutationHandler = (mutation: OfflineMutationRequest) => boolean
+type ReachabilityListener = (reachable: boolean) => void
+
+// 桌面端离线支持（阶段 7）注入的钩子；web 端不注册，行为与之前完全一致。
+let offlineMutationHandler: OfflineMutationHandler | null = null
+let reachabilityListener: ReachabilityListener | null = null
+
+export function setOfflineMutationHandler(handler: OfflineMutationHandler | null) {
+  offlineMutationHandler = handler
+}
+
+export function setReachabilityListener(listener: ReachabilityListener | null) {
+  reachabilityListener = listener
+}
+
 export async function apiRequest<T = any>(path: string, options: RequestInit = {}, token = ''): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(options.headers as Record<string, string> || {}) }
   if (token) headers.Authorization = `Bearer ${token}`
@@ -14,10 +30,25 @@ export async function apiRequest<T = any>(path: string, options: RequestInit = {
   try {
     response = await transport(`${API_BASE}${path}`, { ...options, headers })
   } catch {
+    reachabilityListener?.(false)
+    const method = (options.method || 'GET').toUpperCase()
+    if (method !== 'GET') {
+      const queued = offlineMutationHandler?.({
+        method,
+        path,
+        body: typeof options.body === 'string' ? options.body : undefined,
+      })
+      if (queued) {
+        const error: any = new Error('当前离线，修改已保存到草稿队列，联网后自动同步')
+        error.code = 'OFFLINE_QUEUED'
+        throw error
+      }
+    }
     const error: any = new Error('无法连接到后端，请先启动后端服务（127.0.0.1:8080）')
     error.code = 'NETWORK_UNAVAILABLE'
     throw error
   }
+  reachabilityListener?.(true)
   const body = await response.json().catch(() => ({ code: response.status, message: '请求失败' }))
   if (body.code !== 0) {
     const error: any = new Error(body.message || '请求失败')

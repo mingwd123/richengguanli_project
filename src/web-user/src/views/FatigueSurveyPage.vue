@@ -50,16 +50,18 @@ const scoreLabel = computed(() => {
   if (score < 88) return scoreAnchors[3].label
   return scoreAnchors[4].label
 })
-const loadPercent = computed(() => {
+const limitScore = computed(() => Number(daily.value?.limitScore || profile.value?.limitScore || 100))
+// 统一口径：上限 = 100 分，因此"占上限百分比"就等于分数本身（不再用点数比，避免与分数口径打架）。
+const loadPercent = computed(() => Math.min(100, Math.max(0, Math.round(Number(daily.value?.predictedScore || 0)))))
+const actualPercent = computed(() => Math.min(100, Math.max(0, Math.round(Number(daily.value?.actualLoadScore || 0)))))
+const plannedScore = computed(() => Math.round(Number(daily.value?.predictedScore || 0)))
+const completedScore = computed(() => Math.round(Number(daily.value?.actualLoadScore || 0)))
+
+function loadToScore(load: number) {
   const capacity = Number(daily.value?.capacity75 || profile.value?.capacity75 || 0)
-  const planned = Number(daily.value?.plannedLoad || 0)
-  return capacity > 0 ? Math.min(100, Math.round(planned / capacity * 100)) : 0
-})
-const actualPercent = computed(() => {
-  const capacity = Number(daily.value?.capacity75 || profile.value?.capacity75 || 0)
-  const completed = Number(daily.value?.completedLoad || 0)
-  return capacity > 0 ? Math.min(100, Math.round(completed / capacity * 100)) : 0
-})
+  if (capacity <= 0) return 0
+  return Math.min(100, Math.round((load * 75) / capacity))
+}
 
 function hydrate(data: FatigueSurveyToday) {
   loaded.value = data
@@ -157,11 +159,11 @@ onMounted(() => load(typeof route.query.date === 'string' ? route.query.date : u
       <div class="fatigue-summary-grid">
         <article class="fatigue-summary-card">
           <span class="fatigue-summary-icon planned"><Gauge :size="19" /></span>
-          <div><small>计划负荷</small><strong>{{ daily?.plannedLoad || 0 }} / {{ daily?.capacity75 || profile?.capacity75 || 18 }}</strong><em>{{ loadPercent }}% 上限</em></div>
+          <div><small>计划负荷</small><strong>{{ plannedScore }} 分 / 上限 {{ limitScore }} 分</strong><em>占上限 {{ loadPercent }}%</em></div>
         </article>
         <article class="fatigue-summary-card">
           <span class="fatigue-summary-icon actual"><Check :size="19" /></span>
-          <div><small>已完成负荷</small><strong>{{ daily?.completedLoad || 0 }}</strong><em>{{ actualPercent }}% 上限 · {{ daily?.completedCount || 0 }} 项</em></div>
+          <div><small>已完成负荷</small><strong>{{ completedScore }} 分 / 上限 {{ limitScore }} 分</strong><em>占上限 {{ actualPercent }}% · {{ daily?.completedCount || 0 }} 项</em></div>
         </article>
         <article class="fatigue-summary-card">
           <span class="fatigue-summary-icon model"><BatteryMedium :size="19" /></span>
@@ -219,7 +221,7 @@ onMounted(() => load(typeof route.query.date === 'string' ? route.query.date : u
             <small>{{ comparison.modelEligible ? `学习权重 ${comparison.learningWeight}` : '本次不参与自动学习' }}</small>
           </div>
           <dl class="fatigue-insight-list"><div><dt>待办日程</dt><dd>{{ daily?.pendingCount || 0 }} 项</dd></div><div><dt>已完成日程</dt><dd>{{ daily?.completedCount || 0 }} 项</dd></div><div><dt>算法版本</dt><dd>v{{ daily?.algorithmVersion || profile?.algorithmVersion || 2 }}</dd></div></dl>
-          <div v-if="daily?.topContributors?.length" class="fatigue-contributors"><h3>主要负荷来源</h3><div v-for="item in daily.topContributors" :key="item.scheduleId"><span>{{ item.title }}</span><em>{{ item.weight }} 点</em></div></div>
+          <div v-if="daily?.topContributors?.length" class="fatigue-contributors"><h3>主要负荷来源</h3><div v-for="item in daily.topContributors" :key="item.scheduleId"><span>{{ item.title }}</span><em>{{ item.weight }} 点（≈{{ loadToScore(Number(item.weight)) }} 分）</em></div></div>
           <p class="fatigue-disclaimer">{{ loaded?.disclaimer || profile?.disclaimer }}</p>
         </aside>
       </div>

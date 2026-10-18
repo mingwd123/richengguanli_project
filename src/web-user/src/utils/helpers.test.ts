@@ -128,6 +128,22 @@ describe('schedule display helpers', () => {
     expect(toApiTimePayload({ deadlineTime: '2026-01-15T12:45' })).toMatchObject({ deadlineTime: '2026-01-15T17:45:00.000Z' })
   })
 
+  it('sends unset fatigue level as null and passes expected duration through', () => {
+    const base = {
+      title: 'Duration task', description: '', groupId: '1', groupName: 'Work', timeType: 'deadline_task' as const,
+      startTime: '', endTime: '', deadlineTime: '2026-01-15T12:45', remindAt: ''
+    }
+    // 未设置等级（null）→ 交给后端按预计时长推断；时长超范围时按 1–1440 收敛
+    expect(toSchedulePayload({ ...base, fatigueLevel: null, expectedMinutes: 90 }))
+      .toMatchObject({ fatigueLevel: null, expectedMinutes: 90 })
+    expect(toSchedulePayload({ ...base, fatigueLevel: 3, expectedMinutes: null }))
+      .toMatchObject({ fatigueLevel: 3, expectedMinutes: null })
+    expect(toSchedulePayload({ ...base, expectedMinutes: 5000 }))
+      .toMatchObject({ expectedMinutes: 1440 })
+    expect(toSchedulePayload({ ...base, expectedMinutes: 0 }))
+      .toMatchObject({ expectedMinutes: null })
+  })
+
   it('calculates reminder offsets from a datetime-local value in the user timezone', () => {
     expect(reminderTimeForOffset('2026-01-15T12:45', 60, 'America/New_York')).toBe('2026-01-15T16:45:00.000Z')
   })

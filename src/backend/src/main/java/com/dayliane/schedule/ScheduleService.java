@@ -2,6 +2,7 @@ package com.dayliane.schedule;
 
 import com.dayliane.common.BusinessException;
 import com.dayliane.fatigue.FatigueService;
+import com.dayliane.team.TeamSettingService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -40,11 +41,41 @@ public class ScheduleService {
     private final JdbcTemplate jdbc;
     private final NamedParameterJdbcTemplate named;
     private final FatigueService fatigueService;
+    private final TeamSettingService teamSettingService;
 
-    public ScheduleService(JdbcTemplate jdbc, NamedParameterJdbcTemplate named, FatigueService fatigueService) {
+    public ScheduleService(JdbcTemplate jdbc, NamedParameterJdbcTemplate named, FatigueService fatigueService,
+                           TeamSettingService teamSettingService) {
         this.jdbc = jdbc;
         this.named = named;
         this.fatigueService = fatigueService;
+        this.teamSettingService = teamSettingService;
+    }
+
+    /** 疲劳等级及其来源：user（手选）/ duration_estimated（按预计时长推断）/ default（都未提供）。 */
+    private record ResolvedFatigue(int level, String source) {
+    }
+
+    private ResolvedFatigue resolveFatigueLevel(Integer requestedLevel, Integer expectedMinutes) {
+        if (requestedLevel != null) {
+            validateScheduleLevel(requestedLevel, "fatigueLevel");
+            return new ResolvedFatigue(requestedLevel, "user");
+        }
+        if (expectedMinutes != null) {
+            return new ResolvedFatigue(fatigueService.inferLevelFromMinutes(expectedMinutes), "duration_estimated");
+        }
+        return new ResolvedFatigue(3, "default");
+    }
+
+    /** 预计投入时长（分钟，可选）：1–1440 之间；未提供或为 null 时返回 null。 */
+    private static Integer expectedMinutesOf(Map<String, Object> req) {
+        if (req == null || req.get("expectedMinutes") == null) return null;
+        int minutes = intValue(req.get("expectedMinutes"), 0);
+        if (minutes <= 0 || minutes > 1440) throw new BusinessException(400, "expectedMinutes must be between 1 and 1440");
+        return minutes;
+    }
+
+    private static Integer requestedFatigueLevel(Map<String, Object> req) {
+        return req == null || req.get("fatigueLevel") == null ? null : scheduleLevel(req, "fatigueLevel", 3);
     }
 
     @Transactional
@@ -52,7 +83,10 @@ public class ScheduleService {
         String title = text(req, "title");
         String timeType = textOr(req, "timeType", "deadline_task");
         int urgencyLevel = scheduleLevel(req, "urgencyLevel", 3);
-        int fatigueLevel = scheduleLevel(req, "fatigueLevel", 3);
+        Integer expectedMinutes = expectedMinutesOf(req);
+        ResolvedFatigue fatigue = resolveFatigueLevel(requestedFatigueLevel(req), expectedMinutes);
+        int fatigueLevel = fatigue.level();
+        String fatigueLevelSource = fatigue.source();
         if (title.isBlank()) throw new BusinessException(400, "title is required");
         if (!List.of("point_event", "deadline_task", "duration_task").contains(timeType)) throw new BusinessException(400, "timeType is invalid");
         Timestamp startTime = parseEditableTime(req.get("startTime"), "startTime");
@@ -75,7 +109,7 @@ public class ScheduleService {
         int sortOrder = nextScheduleSortOrder(userId, longValue(group.get("id")));
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbc.update(con -> {
-            PreparedStatement ps = con.prepareStatement("insert into schedule (user_id,title,description,group_id,group_name,sort_order,time_type,start_time,end_time,deadline_time,status,urgency_level,fatigue_level,rrule,series_id,progress_tracking_enabled) values (?,?,?,?,?,?,?,?,?,?, 'pending',?,?,?,?,?)", new String[]{"id"});
+            PreparedStatement ps = con.prepareStatement("insert into schedule (user_id,title,description,group_id,group_name,sort_order,time_type,start_time,end_time,deadline_time,status,urgency_level,fatigue_level,fatigue_level_source,expected_minutes,rrule,series_id,progress_tracking_enabled) values (?,?,?,?,?,?,?,?,?,?, 'pending',?,?,?,?,?,?,?)", new String[]{"id"});
             ps.setLong(1, userId);
             ps.setString(2, title);
             ps.setString(3, text(req, "description"));
@@ -88,9 +122,11 @@ public class ScheduleService {
             ps.setTimestamp(10, storedDeadlineTime);
             ps.setInt(11, urgencyLevel);
             ps.setInt(12, fatigueLevel);
-            ps.setString(13, rrule);
-            ps.setString(14, seriesId);
-            ps.setBoolean(15, progressTrackingEnabled);
+            ps.setString(13, fatigueLevelSource);
+            if (expectedMinutes == null) ps.setNull(14, java.sql.Types.INTEGER); else ps.setInt(14, expectedMinutes);
+            ps.setString(15, rrule);
+            ps.setString(16, seriesId);
+            ps.setBoolean(17, progressTrackingEnabled);
             return ps;
         }, keyHolder);
         long id = Objects.requireNonNull(keyHolder.getKey()).longValue();
@@ -398,7 +434,15 @@ public class ScheduleService {
         String description = req.containsKey("description") ? text(req, "description") : Objects.toString(current.get("description"), "");
         String timeType = req.containsKey("timeType") ? text(req, "timeType") : String.valueOf(current.get("timeType"));
         int urgencyLevel = req.containsKey("urgencyLevel") ? scheduleLevel(req, "urgencyLevel", 3) : intValue(current.get("urgencyLevel"), 3);
-        int fatigueLevel = req.containsKey("fatigueLevel") ? scheduleLevel(req, "fatigueLevel", 3) : intValue(current.get("fatigueLevel"), 3);
+        Integer expectedMinutes = req.containsKey("expectedMinutes")
+                ? expectedMinutesOf(req)
+                : (current.get("expectedMinutes") == null ? null : intValue(current.get("expectedMinutes"), 0));
+        // 未提交 fatigueLevel 时保持原等级与原来源；提交了才重新解析（可能由时长推断）。
+        ResolvedFatigue fatigue = req.containsKey("fatigueLevel")
+                ? resolveFatigueLevel(requestedFatigueLevel(req), expectedMinutes)
+                : new ResolvedFatigue(intValue(current.get("fatigueLevel"), 3), String.valueOf(current.getOrDefault("fatigueLevelSource", "user")));
+        int fatigueLevel = fatigue.level();
+        String fatigueLevelSource = fatigue.source();
         if (title.isBlank()) throw new BusinessException(400, "title is required");
         if (!List.of("point_event", "deadline_task", "duration_task").contains(timeType)) throw new BusinessException(400, "timeType is invalid");
         Timestamp currentStartTime = parseTime(String.valueOf(current.getOrDefault("startTime", "")));
@@ -426,8 +470,8 @@ public class ScheduleService {
         }
         Map<String, Object> group = req.containsKey("groupId") || req.containsKey("groupName") ? resolvePersonalTaskGroup(userId, req) : null;
         Integer sortOrder = group == null ? null : nextScheduleSortOrder(userId, longValue(group.get("id")));
-        jdbc.update("update schedule set title=?, description=?, group_id=coalesce(?,group_id), group_name=coalesce(?,group_name), sort_order=coalesce(?,sort_order), time_type=?, start_time=?, end_time=?, deadline_time=?, urgency_level=?, fatigue_level=?, progress_tracking_enabled=? where id=? and user_id=?",
-                title, description, group == null ? null : longValue(group.get("id")), group == null ? null : String.valueOf(group.get("name")), sortOrder, timeType, startTime, endTime, deadlineTime, urgencyLevel, fatigueLevel, progressTrackingEnabled, id, userId);
+        jdbc.update("update schedule set title=?, description=?, group_id=coalesce(?,group_id), group_name=coalesce(?,group_name), sort_order=coalesce(?,sort_order), time_type=?, start_time=?, end_time=?, deadline_time=?, urgency_level=?, fatigue_level=?, fatigue_level_source=?, expected_minutes=?, progress_tracking_enabled=? where id=? and user_id=?",
+                title, description, group == null ? null : longValue(group.get("id")), group == null ? null : String.valueOf(group.get("name")), sortOrder, timeType, startTime, endTime, deadlineTime, urgencyLevel, fatigueLevel, fatigueLevelSource, expectedMinutes, progressTrackingEnabled, id, userId);
         if (req.containsKey("remindAt") || req.containsKey("remindAts")) {
             cancelRestorableReminders("schedule", id, userId);
             createScheduleReminders(userId, id, req);
@@ -1546,12 +1590,15 @@ public class ScheduleService {
             m.put("progressTrackingEnabled", rs.getBoolean("progressTrackingEnabled")); m.put("progressPercent", rs.getBigDecimal("progressPercent"));
             java.sql.Date progressCompleted = rs.getDate("progressCompletedDate");
             m.put("progressCompletedDate", progressCompleted == null ? null : progressCompleted.toLocalDate().toString());
+            // 阶段 3：预计投入时长与疲劳等级来源（user / duration_estimated / default）
+            m.put("expectedMinutes", rs.getObject("expectedMinutes") == null ? null : rs.getInt("expectedMinutes"));
+            m.put("fatigueLevelSource", rs.getString("fatigueLevelSource"));
             m.put("status", rs.getString("status")); m.put("createdAt", iso(rs.getTimestamp("createdAt"))); return m;
         };
     }
 
     private static String scheduleSelect() {
-        return "select id,user_id userId,title,description,group_id groupId,group_name groupName,sort_order sortOrder,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,rrule,series_id seriesId,occurrence_date occurrenceDate,progress_tracking_enabled progressTrackingEnabled,progress_percent progressPercent,progress_completed_date progressCompletedDate,created_at createdAt";
+        return "select id,user_id userId,title,description,group_id groupId,group_name groupName,sort_order sortOrder,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,rrule,series_id seriesId,occurrence_date occurrenceDate,progress_tracking_enabled progressTrackingEnabled,progress_percent progressPercent,progress_completed_date progressCompletedDate,expected_minutes expectedMinutes,fatigue_level_source fatigueLevelSource,created_at createdAt";
     }
 
     private Map<Long, Integer> personalGroupOrder(long userId) {
@@ -2103,17 +2150,20 @@ public class ScheduleService {
             appendRecurringSeries(ics, userId, entry.getKey(), entry.getValue(), zone);
         }
 
-        String teamTaskSql = "select tt.id,tt.title,tt.description,tt.start_time,tt.deadline_time from team_task tt "
-                + "join team_task_assignee a on a.task_id=tt.id and a.user_id=? and a.is_active=true "
-                + "where tt.deleted_at is null and tt.approval_status='approved' and tt.status not in ('completed','cancelled') and a.status in ('pending','accepted')";
-        for (Map<String, Object> row : jdbc.queryForList(teamTaskSql, userId)) {
-            Timestamp start = ts(row.get("start_time"));
-            Timestamp deadline = ts(row.get("deadline_time"));
-            Timestamp dtstart = start != null ? start : deadline;
-            if (dtstart == null) continue;
-            Timestamp dtend = (start != null && deadline != null && !deadline.equals(start)) ? deadline : null;
-            appendVevent(ics, "team-task-" + row.get("id") + "@dayliane", String.valueOf(row.get("title")),
-                    nullableStr(row.get("description")), dtstart, dtend, zone);
+        // 团队模块关闭时不再把团队任务写进日历订阅，避免订阅端仍看到已停用的模块内容。
+        if (teamSettingService.isEnabled()) {
+            String teamTaskSql = "select tt.id,tt.title,tt.description,tt.start_time,tt.deadline_time from team_task tt "
+                    + "join team_task_assignee a on a.task_id=tt.id and a.user_id=? and a.is_active=true "
+                    + "where tt.deleted_at is null and tt.approval_status='approved' and tt.status not in ('completed','cancelled') and a.status in ('pending','accepted')";
+            for (Map<String, Object> row : jdbc.queryForList(teamTaskSql, userId)) {
+                Timestamp start = ts(row.get("start_time"));
+                Timestamp deadline = ts(row.get("deadline_time"));
+                Timestamp dtstart = start != null ? start : deadline;
+                if (dtstart == null) continue;
+                Timestamp dtend = (start != null && deadline != null && !deadline.equals(start)) ? deadline : null;
+                appendVevent(ics, "team-task-" + row.get("id") + "@dayliane", String.valueOf(row.get("title")),
+                        nullableStr(row.get("description")), dtstart, dtend, zone);
+            }
         }
 
         ics.append("END:VCALENDAR\r\n");

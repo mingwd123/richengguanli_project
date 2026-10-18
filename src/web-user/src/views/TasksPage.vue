@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
+import { useTeamsStore } from '../stores/teams'
 import ContextMenu from '../components/ContextMenu.vue'
 import PaginationBar from '../components/PaginationBar.vue'
 import CountdownPill from '../components/CountdownPill.vue'
@@ -13,6 +14,7 @@ import type { MyTask, TeamMember } from '../types'
 
 const router = useRouter()
 const store = useAppStore()
+const teams = useTeamsStore()
 const teamMembers = ref<TeamMember[]>([])
 let teamMembersRequestVersion = 0
 const collapsedGroups = ref<string[]>([])
@@ -494,7 +496,10 @@ const contextItems = computed(() => {
           </article>
         </div>
       </section>
-      <p v-if="!filteredMyTasks.length" class="hint" style="text-align:center;padding:40px 0">当前视图暂无团队任务</p>
+      <p v-if="!teams.enabled || !filteredMyTasks.length" class="hint" style="text-align:center;padding:40px 0">
+        <template v-if="!teams.enabled">团队模块当前未开放。<button style="margin-left:12px" @click="teams.loadSettings(true)">重试</button></template>
+        <template v-else>当前视图暂无团队任务</template>
+      </p>
       <PaginationBar
         :page="activeTaskPage.page"
         :size="activeTaskPage.size"

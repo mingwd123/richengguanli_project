@@ -48,6 +48,10 @@ export const useAdminStore = defineStore('admin', () => {
   const registrationSettings = ref(null)
   const registrationSettingsLoading = ref(false)
   const registrationSettingsUpdating = ref(false)
+  // 团队模块开关：默认开启（团队是既有在用功能，只有超管显式关闭才变为不可用）。
+  const teamSettings = ref({ enabled: true, version: 0, updatedAt: '' })
+  const teamSettingsLoading = ref(false)
+  const teamSettingsUpdating = ref(false)
   const aiConfig = ref(null)
   const aiConfigLoading = ref(false)
   const aiKeys = ref([])
@@ -397,6 +401,41 @@ export const useAdminStore = defineStore('admin', () => {
     }
   }
 
+  async function fetchTeamSettings() {
+    if (!token.value) return null
+    teamSettingsLoading.value = true
+    try {
+      teamSettings.value = await request('/admin/teams/settings')
+      return teamSettings.value
+    } catch (error) {
+      notify(error.message || '获取团队模块开关失败', 'error')
+      return null
+    } finally {
+      teamSettingsLoading.value = false
+    }
+  }
+
+  async function updateTeamSettings(enabled) {
+    if (!isSuperAdmin.value) {
+      notify('只有超级管理员可以切换团队模块', 'error')
+      return null
+    }
+    if (teamSettingsUpdating.value) return null
+    teamSettingsUpdating.value = true
+    try {
+      teamSettings.value = await request('/admin/teams/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: Boolean(enabled) }),
+      })
+      return teamSettings.value
+    } catch (error) {
+      notify(error.message || '团队模块开关更新失败', 'error')
+      return null
+    } finally {
+      teamSettingsUpdating.value = false
+    }
+  }
+
   async function fetchRegistrationSettings() {
     if (!token.value) return null
     registrationSettingsLoading.value = true
@@ -707,6 +746,7 @@ export const useAdminStore = defineStore('admin', () => {
     fetchOperationLogs, setUserStatus, setAdminUserStatus,
     createUser, createAdminUser, beginUserEdit, resetUserEditForm, updateUser,
     fetchRegistrationSettings, updateRegistrationEnabled,
+    teamSettings, teamSettingsLoading, teamSettingsUpdating, fetchTeamSettings, updateTeamSettings,
     adminSetScheduleStatus, adminTeamTaskAction,
     resetFilters, notify, formatValue, toggleTheme,
     fetchAiConfig, updateAiConfig, updateAiEnabled,

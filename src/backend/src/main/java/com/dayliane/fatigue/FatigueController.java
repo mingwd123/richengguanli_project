@@ -38,6 +38,13 @@ public class FatigueController {
         return ApiResponse.success(fatigueService.resetProfile(userId(request)));
     }
 
+    /** 冷启动（F6）：首次开启疲劳追踪时的精力水平自评（low / normal / high）→ 容量初值。 */
+    @PostMapping("/profile/initial-capacity")
+    public ApiResponse<Map<String, Object>> initialCapacity(HttpServletRequest request, @RequestBody Map<String, Object> body) {
+        Object level = body == null ? null : body.get("level");
+        return ApiResponse.success(fatigueService.setInitialCapacity(userId(request), level == null ? "" : String.valueOf(level)));
+    }
+
     @GetMapping("/daily")
     public ApiResponse<Map<String, Object>> daily(HttpServletRequest request, @RequestParam(required = false) String date) {
         long userId = userId(request);

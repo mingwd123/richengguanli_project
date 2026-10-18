@@ -525,9 +525,28 @@ input, textarea, [contenteditable="true"] { user-select: text; }
 .desktop-switch input:checked + span { background: var(--primary); }
 .desktop-switch input:checked + span::after { transform: translateX(16px); }
 .desktop-permission-button { min-height: 30px; padding: 0 10px; color: var(--primary); border-color: var(--primary); font-size: 10px; }
+.desktop-shortcut-input { width: 100%; height: 30px; padding: 0 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-strong, #fff); color: inherit; font-size: 12px; }
+.desktop-shortcut-input:focus { border-color: var(--primary); outline: none; }
+.desktop-shortcut-error { display: block; margin-top: 6px; color: var(--danger, #e0655f); font-size: 11px; line-height: 1.4; }
 .desktop-ready-dot { width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 4px var(--success-soft); }
 
 @media (max-width: 1050px) {
   .desktop-titlebar { grid-template-columns: minmax(0, 1fr) auto; }
   .desktop-titlebar-status { display: none; }
 }
+
+/* ========== 专注计时与记录 ========== */
+.desktop-focus-settings { display: flex; gap: 12px; padding: 4px 0 8px; }
+.desktop-focus-settings label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.desktop-focus-settings select { padding: 4px 8px; border: 1px solid var(--border-color, #e2e8ea); border-radius: 6px; background: var(--card-bg, #fff); color: inherit; }
+.desktop-focus-active { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-variant-numeric: tabular-nums; }
+.desktop-focus-empty { margin: 4px 0 6px; font-size: 12px; color: var(--muted-color, #6b7a80); }
+.desktop-focus-records { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.desktop-focus-records li { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.desktop-focus-record-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktop-focus-record-meta { flex-shrink: 0; color: var(--muted-color, #6b7a80); }
+
+/* 阶段 7：离线模式标识 chip */
+.desktop-offline-chip { display: inline-flex; align-items: center; gap: 6px; width: auto; padding: 0 10px; }
+.desktop-offline-chip.is-offline { color: var(--warning, #d97706); }
+.desktop-offline-chip-text { font-size: 11px; white-space: nowrap; }

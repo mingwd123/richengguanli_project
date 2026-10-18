@@ -10,6 +10,19 @@ const routes = [
     meta: { guest: true, title: '登录' },
   },
   {
+    path: '/forgot-password',
+    name: 'ForgotPassword',
+    component: () => import('@web/views/ForgotPasswordPage.vue'),
+    meta: { guest: true, title: '忘记密码' },
+  },
+  {
+    // 悬浮迷你待办窗口：裸页面，不挂 DesktopLayout
+    path: '/mini-todos',
+    name: 'MiniTodos',
+    component: () => import('../views/MiniTodosPage.vue'),
+    meta: { requiresAuth: true, title: '今日待办' },
+  },
+  {
     path: '/',
     component: DesktopLayout,
     meta: { requiresAuth: true },
@@ -28,9 +41,11 @@ const routes = [
       { path: 'tickets', name: 'Tickets', component: () => import('@web/views/TicketsPage.vue'), meta: { title: '问题反馈' } },
       { path: 'tickets/:id', name: 'TicketDetail', component: () => import('@web/views/TicketDetailPage.vue'), props: true, meta: { title: '工单详情' } },
       { path: 'fatigue/survey', name: 'FatigueSurvey', component: () => import('@web/views/FatigueSurveyPage.vue'), meta: { title: '疲劳调查' } },
+      { path: 'fatigue/report', name: 'FatigueReport', component: () => import('@web/views/FatigueReportPage.vue'), meta: { title: '回顾' } },
       { path: 'reminders', name: 'Reminders', component: () => import('@web/views/RemindersPage.vue'), meta: { title: '提醒记录' } },
       { path: 'profile', name: 'Profile', component: () => import('@web/views/ProfilePage.vue'), meta: { title: '个人中心' } },
       { path: 'profile/settings', name: 'ProfileSettings', component: () => import('@web/views/ProfileSettingsPage.vue'), meta: { title: '个人设置' } },
+      { path: 'profile/settings/calendar-subscription', name: 'CalendarSubscriptionHelp', component: () => import('@web/views/CalendarSubscriptionHelpPage.vue'), meta: { title: '日历订阅' } },
       { path: 'profile/notifications', name: 'NotificationSettings', component: () => import('@web/views/NotificationSettingsPage.vue'), meta: { title: '通知设置' } },
       { path: 'profile/fatigue', name: 'FatigueSettings', component: () => import('@web/views/FatigueSettingsPage.vue'), meta: { title: '疲劳评估设置' } },
     ],

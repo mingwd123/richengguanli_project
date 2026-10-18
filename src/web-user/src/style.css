@@ -1181,6 +1181,39 @@ input:focus, select:focus, textarea:focus {
 .fatigue-contributors em { flex: 0 0 auto; color: var(--primary); font-size: 10px; font-style: normal; font-weight: 700; }
 .fatigue-submitted-note { margin-top: 18px; color: var(--muted); font-size: 10px; line-height: 1.5; }
 .fatigue-page-actions { display: flex; align-items: center; gap: 8px; }
+
+/* 疲劳程度说明入口（仅个人日程标题区，F11）：宽屏气泡面板 + 窄屏底部面板。
+   面板经 Teleport 挂到 body（标题区有 backdrop-filter，会成为 fixed 后代的包含块）。 */
+.fatigue-intro { display: inline-flex; align-items: center; }
+.fatigue-intro-trigger { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; padding: 0 10px; border: 1px solid var(--border-soft); border-radius: 999px; background: var(--surface-muted); color: var(--primary); font-size: 11px; font-weight: 700; }
+.fatigue-intro-trigger:hover { border-color: var(--primary); }
+/* 底色必须是不透明实色：面板浮在日程列表之上，带透明度会让下层文字透过来。
+   注意本项目没有 --card 令牌（卡片底色是 --surface），写错会静默失效成全透明。 */
+.fatigue-intro-panel { position: fixed; z-index: 60; width: 400px; max-height: 420px; overflow-y: auto; padding: 16px 18px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface, #ffffff); box-shadow: 0 14px 34px rgba(17, 32, 31, .14); }
+.fatigue-intro-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.fatigue-intro-head strong { color: var(--text-strong); font-size: 12px; }
+.fatigue-intro-head .plain-button { min-height: 26px; padding: 0 9px; font-size: 11px; }
+.fatigue-intro-lead { margin: 10px 0 0; color: var(--text); font-size: 11px; line-height: 1.65; }
+.fatigue-intro-block { margin-top: 16px; }
+.fatigue-intro-block h3 { margin: 0 0 8px; color: var(--text-strong); font-size: 11px; }
+.fatigue-intro-block .hint { margin: 8px 0 0; font-size: 10px; line-height: 1.6; }
+.fatigue-intro-levels { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.fatigue-intro-levels li { display: flex; align-items: center; gap: 8px; min-height: 30px; border-bottom: 1px solid var(--border-soft); font-size: 11px; }
+.fatigue-intro-level { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.fatigue-intro-level i { width: 6px; height: 16px; border-radius: 3px; background: var(--success); }
+.fatigue-intro-level i.level-3 { background: var(--secondary); }
+.fatigue-intro-level i.level-4 { background: var(--warning); }
+.fatigue-intro-level i.level-5 { background: var(--danger); }
+.fatigue-intro-level-name { flex: 1; color: var(--text); }
+.fatigue-intro-levels em { color: var(--muted); font-size: 10px; font-style: normal; }
+.fatigue-intro-steps { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.fatigue-intro-steps li { display: grid; gap: 3px; }
+.fatigue-intro-steps span { color: var(--primary); font-size: 11px; font-weight: 700; }
+.fatigue-intro-steps p { margin: 0; color: var(--text); font-size: 11px; line-height: 1.65; }
+.fatigue-intro-sources { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.fatigue-intro-sources span { color: var(--text-strong); font-size: 11px; font-weight: 700; }
+.fatigue-intro-sources p { margin: 2px 0 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
+.fatigue-intro-disclaimer { margin: 10px 0 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
 .fatigue-date-switch { width: fit-content; max-width: 100%; display: flex; gap: 3px; margin: -8px 0 16px; padding: 3px; border: 1px solid var(--border-soft); border-radius: 7px; background: var(--surface-muted); }
 .fatigue-date-switch button { min-height: 30px; padding: 0 11px; border: 0; background: transparent; color: var(--muted); font-size: 11px; }
 .fatigue-date-switch button.active { background: var(--surface); color: var(--primary); box-shadow: var(--shadow-soft); }
@@ -1273,6 +1306,21 @@ input:focus, select:focus, textarea:focus {
 .fatigue-weight-list i.level-4 { background: var(--warning); }
 .fatigue-weight-list i.level-5 { background: var(--danger); }
 .fatigue-weight-list strong { color: var(--text-strong); font-size: 11px; }
+.fatigue-initial-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.fatigue-initial-options button { display: grid; gap: 4px; padding: 12px 14px; text-align: left; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-muted); color: var(--text); }
+.fatigue-initial-options button:hover { border-color: var(--primary); }
+.fatigue-initial-options button strong { color: var(--text-strong); font-size: 12px; }
+.fatigue-initial-options button small { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.fatigue-learning-progress { margin-top: 20px; }
+.fatigue-learning-progress h3 { margin-bottom: 8px; color: var(--text-strong); font-size: 11px; }
+.fatigue-progress-row { display: grid; grid-template-columns: minmax(0, 1fr) 74px 46px; align-items: center; gap: 8px; min-height: 40px; border-bottom: 1px solid var(--border-soft); }
+.fatigue-progress-row > span { display: grid; gap: 2px; color: var(--text); font-size: 11px; }
+.fatigue-progress-row small { color: var(--muted); font-size: 10px; }
+.fatigue-progress-row i { height: 5px; border-radius: 999px; background: var(--surface-muted); overflow: hidden; }
+.fatigue-progress-row b { display: block; height: 100%; border-radius: 999px; background: var(--primary); }
+.fatigue-progress-row em { color: var(--muted); font-size: 10px; font-style: normal; text-align: right; }
+.fatigue-level-progress { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.fatigue-learning-progress .hint { margin: 10px 0 0; font-size: 10px; line-height: 1.6; }
 
 @media (max-width: 900px) {
   .fatigue-page { padding-top: 16px; }
@@ -1678,6 +1726,10 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   .page-topbar { height: 72px; margin: 0 -16px; padding: 0 16px; }
   .title-line h1 { font-size: 20px; }
   .topbar-date { display: none; }
+  /* 说明入口在窄屏收敛为纯图标按钮，面板改为底部弹出（inline 定位在窄屏不生效）。 */
+  .fatigue-intro-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
+  .fatigue-intro-trigger span { display: none; }
+  .fatigue-intro-panel { top: auto !important; left: 12px !important; right: 12px; /* 停在底部导航（66px）之上，导航仍可点，点导航即关闭面板 */ bottom: calc(66px + 12px); width: auto; max-height: 66vh; }
   .desktop-only { display: none !important; }
   .mobile-only { display: inline-grid; }
   .profile-shortcut { width: 38px; min-width: 38px; padding: 0; place-items: center; }

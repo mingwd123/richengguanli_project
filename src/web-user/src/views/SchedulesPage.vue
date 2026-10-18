@@ -333,9 +333,17 @@ function sectionCount(section: any) {
 }
 
 function sectionLoadText(section: any) {
-  if (scheduleStatus.value === 'completed') return `完成负荷 ${Number(section.completedLoad || 0)}`
-  if (scheduleStatus.value === 'pending') return `计划负荷 ${Number(section.plannedLoad || 0)}`
+  // 统一口径：对外只讲分数，点数按当前单日上限折算（缺容量时按默认水平）。
+  if (scheduleStatus.value === 'completed') return `完成负荷 ${loadToScore(section.completedLoad)} 分`
+  if (scheduleStatus.value === 'pending') return `计划负荷 ${loadToScore(section.plannedLoad)} 分`
   return ''
+}
+
+function loadToScore(load: number | string | null | undefined) {
+  const value = Number(load || 0)
+  const capacity = Number(store.fatigueProfile?.capacity75 || 18)
+  if (!value || capacity <= 0) return 0
+  return Math.min(100, Math.round((value * 75) / capacity))
 }
 
 function scheduleOverdue(schedule: Schedule) {
@@ -616,7 +624,7 @@ const contextItems = computed(() => {
               <small>{{ s.groupName }} - {{ timeTypeLabel(s.timeType) }}</small>
               <div class="schedule-levels">
                 <span class="level-chip urgency"><AlertTriangle :size="12" />紧急 {{ s.urgencyLevel }} · {{ levelLabel(s.urgencyLevel, urgencyNames) }}</span>
-                <span class="level-chip fatigue"><BatteryMedium :size="12" />疲劳 {{ s.fatigueLevel }} · {{ levelLabel(s.fatigueLevel, fatigueNames) }} · {{ s.fatigueWeight }} 点</span>
+                <span class="level-chip fatigue"><BatteryMedium :size="12" />疲劳 {{ s.fatigueLevel }} · {{ levelLabel(s.fatigueLevel, fatigueNames) }} · {{ loadToScore(s.fatigueWeight) }} 分</span>
               </div>
               <small v-if="s.status === 'completed' && s.completedFatigueLevel" class="muted">完成快照：疲劳 {{ s.completedFatigueLevel }} · {{ s.completedFatigueWeight }} 点</small>
               <small v-else-if="s.progressTrackingEnabled" class="muted">
@@ -673,8 +681,9 @@ const contextItems = computed(() => {
           <label>类型<select v-model="store.scheduleForm.timeType"><option value="point_event">安排事项</option><option value="deadline_task">待办任务</option><option value="duration_task">时间段任务</option></select></label>
           <div class="level-form-grid">
             <ScheduleLevelControl v-model="store.scheduleForm.urgencyLevel" label="紧急度" :labels="urgencyNames" />
-            <ScheduleLevelControl v-model="store.scheduleForm.fatigueLevel" label="预计疲劳度" :labels="fatigueNames" :weights="store.fatigueProfile?.weights" />
+            <ScheduleLevelControl v-model="store.scheduleForm.fatigueLevel" label="预计疲劳度" :labels="fatigueNames" allow-unset :weights="store.fatigueProfile?.weights" />
           </div>
+          <label>预计投入时长<input v-model.number="store.scheduleForm.expectedMinutes" type="number" min="1" max="1440" placeholder="分钟，可选；未选疲劳等级时按它估算" /></label>
           <label v-if="store.scheduleForm.timeType === 'point_event'">发生时间<input v-model="store.scheduleForm.startTime" type="datetime-local" /></label>
           <label v-if="store.scheduleForm.timeType === 'deadline_task'">截止时间<input v-model="store.scheduleForm.deadlineTime" type="datetime-local" /></label>
           <template v-if="store.scheduleForm.timeType === 'duration_task'"><label>开始时间<input v-model="store.scheduleForm.startTime" type="datetime-local" /></label><label>结束时间<input v-model="store.scheduleForm.endTime" type="datetime-local" /></label></template>

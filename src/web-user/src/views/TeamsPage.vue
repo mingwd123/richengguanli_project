@@ -2,10 +2,12 @@
 import { ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
+import { useTeamsStore } from '../stores/teams'
 import PaginationBar from '../components/PaginationBar.vue'
 
 const router = useRouter()
 const store = useAppStore()
+const teams = useTeamsStore()
 const showJoinPanel = ref(false)
 
 watch(() => store.teamPage.sort, () => store.loadTeams({ page: 1 }))
@@ -66,7 +68,10 @@ function handleJoin() {
         <span>{{ team.memberCount }} 成员</span>
         <span>{{ team.activeTaskCount }} 任务</span>
       </article>
-      <p v-if="!store.teams.length" class="hint" style="text-align:center;padding:40px 0">暂无团队，创建一个或加入已有团队</p>
+      <p v-if="!teams.enabled || !store.teams.length" class="hint" style="text-align:center;padding:40px 0">
+        <template v-if="!teams.enabled">团队模块当前未开放。<button style="margin-left:12px" @click="teams.loadSettings(true)">重试</button></template>
+        <template v-else>暂无团队，创建一个或加入已有团队</template>
+      </p>
       <PaginationBar
         :page="store.teamPage.page"
         :size="store.teamPage.size"

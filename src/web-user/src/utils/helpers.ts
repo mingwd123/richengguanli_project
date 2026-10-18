@@ -99,7 +99,11 @@ export function toSchedulePayload(input: ScheduleForm, timezone = displayTimezon
     groupName: input.groupName,
     timeType: input.timeType,
     urgencyLevel: Number.isInteger(input.urgencyLevel) ? input.urgencyLevel : 3,
-    fatigueLevel: Number.isInteger(input.fatigueLevel) ? input.fatigueLevel : 3,
+    // 疲劳等级允许 null：表示"未设置"，由后端按预计投入时长推断（阶段 3 / F5）。
+    fatigueLevel: Number.isInteger(input.fatigueLevel) ? input.fatigueLevel : null,
+    expectedMinutes: Number.isFinite(Number(input.expectedMinutes)) && Number(input.expectedMinutes) > 0
+      ? Math.min(1440, Math.round(Number(input.expectedMinutes)))
+      : null,
     startTime: '',
     endTime: '',
     deadlineTime: ''

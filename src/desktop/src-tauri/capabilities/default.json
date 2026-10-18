@@ -30,6 +30,9 @@
         { "url": "https://**" }
       ]
     },
-    "notification:default"
+    "notification:default",
+    "autostart:default",
+    "global-shortcut:default",
+    "clipboard-manager:allow-read-text"
   ]
 }
