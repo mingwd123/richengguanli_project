@@ -1504,6 +1504,33 @@ input:focus, select:focus, textarea:focus {
   color: #70817f;
 }
 .login-submit { min-height: 44px; margin-top: 3px; justify-content: space-between; padding: 0 16px; }
+/* 登录卡片底部：管理员入口（仅跳转，管理端是独立应用）+ 主题切换（登录页原本没有入口，切到夜间后无法切回）。 */
+.login-footer {
+  margin-top: 18px;
+  padding-top: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-top: 1px solid var(--border-soft);
+}
+.login-admin-entry { display: inline-flex; align-items: center; gap: 5px; color: #08766f; font-size: 11px; font-weight: 700; }
+.login-admin-entry svg { flex: 0 0 auto; color: #9aa9a7; }
+.login-admin-entry:hover { text-decoration: underline; }
+.login-theme-toggle {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  margin-left: auto;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid #d7e2e0;
+  border-radius: 6px;
+  background: transparent;
+  color: #70817f;
+}
+.login-theme-toggle:hover:not(:disabled) { transform: none; box-shadow: none; color: #08766f; border-color: #c9dedb; }
 .email-code-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 136px;
@@ -1680,6 +1707,10 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 [data-theme="dark"] .login-form label { color: var(--muted-strong); }
 [data-theme="dark"] .login-form input { border-color: var(--border); background: var(--surface-soft); color: var(--text); }
 [data-theme="dark"] .auth-form-meta a, [data-theme="dark"] .auth-back-link { color: var(--primary); }
+[data-theme="dark"] .login-footer { border-top-color: rgba(255,255,255,.1); }
+[data-theme="dark"] .login-admin-entry { color: var(--primary); }
+[data-theme="dark"] .login-admin-entry svg { color: #74918d; }
+[data-theme="dark"] .login-theme-toggle { border-color: rgba(255,255,255,.14); color: var(--muted-strong); }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes timelinePulse {

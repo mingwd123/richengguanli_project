@@ -161,6 +161,11 @@ const teamCreateMembers = ref<TeamMember[]>([])
 const teamCreateContextLoading = ref(false)
 const loadedTeamCreateId = ref('')
 const createKind = ref<'schedule' | 'team_task'>('schedule')
+// 极简录入模式（阶段 3）：只留标题 + 时间 + 紧急度，保存成功后短暂提示并自动收起快捷时间轴。
+const QUICK_MINIMAL_KEY = 'dayliane_desktop_quick_minimal'
+const quickMinimalMode = ref(localStorage.getItem(QUICK_MINIMAL_KEY) === 'true')
+let quickMinimalCloseTimer = 0
+watch(quickMinimalMode, (value) => localStorage.setItem(QUICK_MINIMAL_KEY, String(value)))
 const initialScheduleReminder = ref('')
 const initialTaskReminder = ref('')
 let createFormInitialized = false
@@ -1052,6 +1057,11 @@ async function submitCreateSchedule() {
     store.notify('日程已创建')
     clearAiParseState()
     await returnToTimeline()
+    // 极简模式：让提示短暂停留后自动收起窗口（阶段 3 验收项）。
+    if (quickMinimalMode.value) {
+      window.clearTimeout(quickMinimalCloseTimer)
+      quickMinimalCloseTimer = window.setTimeout(() => { void shell.setQuickTimeline(false) }, 900)
+    }
   } catch (error: any) {
     store.notify(error.message || '创建日程失败')
   } finally {
@@ -1469,6 +1479,7 @@ onUnmounted(() => {
   shell.setQuickTimelineExitGuard('none')
   invalidateAiRequests()
   if (timer) window.clearInterval(timer)
+  window.clearTimeout(quickMinimalCloseTimer)
   window.removeEventListener('keydown', handleEscape)
 })
 </script>
@@ -1608,7 +1619,14 @@ onUnmounted(() => {
           <button type="button" :class="{ active: createKind === 'schedule' }" role="tab" :aria-selected="createKind === 'schedule'" :disabled="aiParsing || aiBreaking || aiOptimizingDescription" @click="setCreateKind('schedule')"><CalendarClock :size="15" />个人日程</button>
           <button type="button" :class="{ active: createKind === 'team_task' }" role="tab" :aria-selected="createKind === 'team_task'" :disabled="aiParsing || aiBreaking || aiOptimizingDescription" @click="setCreateKind('team_task')"><UserRound :size="15" />团队任务</button>
         </div>
-        <DesktopQuickScheduleEditor v-if="createKind === 'schedule'" v-model="createForm" :groups="store.taskGroups" :busy="formBusy" :reminder-presets="store.notificationPreferences.reminderPresetMinutes" :timezone="timezone" :ai-enabled="true" :ai-busy="aiParsing" :ai-error="aiParseError" :ai-notice="aiParseNotice" submit-label="创建日程" @ai-parse="parseCreateWithAi" @error="store.notify" @submit="submitCreateSchedule" />
+        <div v-if="createKind === 'schedule'" class="quick-minimal-row">
+          <label class="quick-minimal-toggle">
+            <input v-model="quickMinimalMode" type="checkbox" />
+            <span>极简模式</span>
+            <small>只填标题、时间和紧急度，保存后自动收起</small>
+          </label>
+        </div>
+        <DesktopQuickScheduleEditor v-if="createKind === 'schedule'" v-model="createForm" :groups="store.taskGroups" :busy="formBusy" :reminder-presets="store.notificationPreferences.reminderPresetMinutes" :timezone="timezone" :ai-enabled="true" :ai-busy="aiParsing" :ai-error="aiParseError" :ai-notice="aiParseNotice" :minimal="quickMinimalMode" submit-label="创建日程" @ai-parse="parseCreateWithAi" @error="store.notify" @submit="submitCreateSchedule" />
         <DesktopQuickTeamTaskCreator v-else v-model="teamCreateForm" :teams="store.teams" :groups="teamCreateGroups" :members="teamCreateMembers" :busy="formBusy" :loading-context="teamCreateContextLoading" :reminder-presets="store.notificationPreferences.reminderPresetMinutes" :timezone="timezone" :ai-breakdown-busy="aiBreaking" :ai-optimize-busy="aiOptimizingDescription" :ai-error="teamAiError" :ai-notice="teamAiNotice" @ai-breakdown="breakDownTeamTaskWithAi" @ai-optimize="optimizeTeamDescriptionWithAi" @error="store.notify" @team-change="handleTeamCreateChange" @submit="submitCreateTeamTask" />
       </template>
       <DesktopQuickTeamBreakdown v-else-if="activeView.kind === 'team-breakdown'" v-model="aiBreakdownTasks" :members="teamCreateMembers" :busy="aiBreakdownSaving" @cancel="cancelTeamBreakdown" @submit="submitTeamBreakdown" />

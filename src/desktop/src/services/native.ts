@@ -18,6 +18,14 @@ import {
 
 export const runningInTauri = isTauri()
 
+/** 阶段 9：把前端日志写进 Rust 侧的 log 链（落盘到应用日志目录）。浏览器环境静默跳过。 */
+export function writeAppLog(level: 'info' | 'warn' | 'error', message: string) {
+  if (!runningInTauri) return
+  void invoke('write_app_log', { level, message }).catch(() => {
+    // 日志写入失败不能反过来影响业务
+  })
+}
+
 const QUICK_TIMELINE_SIZE = { width: 468, height: 760 }
 const WORKSPACE_MIN_SIZE = { width: 1024, height: 680 }
 const QUICK_TIMELINE_MIN_SIZE = { width: 420, height: 600 }

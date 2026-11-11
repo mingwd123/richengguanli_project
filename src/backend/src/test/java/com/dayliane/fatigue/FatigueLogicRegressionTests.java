@@ -249,12 +249,20 @@ class FatigueLogicRegressionTests {
     @Test
     void capacityCalibrationStartsFromThirdEligibleSurvey() {
         long userId = register("15100001031", "Early Calibration User");
-        for (int offset = 3; offset >= 1; offset--) {
-            LocalDate date = LocalDate.now(USER_ZONE).minusDays(offset);
+        LocalDate today = LocalDate.now(USER_ZONE);
+        // 补填窗口以当天 21:30 为锚点 +72 小时：晚于 21:30 运行时"前天"已经越界。
+        // 因此只用 submitSurvey 覆盖仍在窗口内的今天/昨天，第三条直接落库为已入模样本，
+        // 让用例与运行时刻无关，验证的仍是"第 3 条有效样本开始校准"。
+        for (int offset = 1; offset >= 0; offset--) {
+            LocalDate date = today.minusDays(offset);
             completedScheduleOn(userId, date, 5, 8);
             fatigueService.submitSurvey(userId, Map.of("localDate", date.toString(), "score", 50,
                     "externalFactorLevel", 0, "externalFactorTags", List.of()));
         }
+        LocalDate backfilled = today.minusDays(2);
+        jdbc.update("insert into fatigue_survey (user_id,local_date,timezone_snapshot,score,external_factor_level,external_factor_tags,completed_load_snapshot,weights_snapshot,capacity_before,model_eligible,learning_weight,completed_level_counts,algorithm_version) values (?,?,?,?,0,'[]',?,'{}',18,true,1,?,2)",
+                userId, backfilled, USER_ZONE.getId(), 50, BigDecimal.valueOf(8),
+                "{\"1\":0,\"2\":0,\"3\":0,\"4\":0,\"5\":1}");
 
         Map<String, Object> profile = fatigueService.recalibrateModel(userId);
 

@@ -5,3 +5,5 @@
 **/target
 **/*.log
 .env
+data
+ops-status

@@ -84,3 +84,5 @@ CLAUDE.md
 Thumbs.db
 /ignore/
 ops-status/
+# Docker Compose 挂载的工单截图目录（宿主机侧）
+/data/

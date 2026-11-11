@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowRight, CalendarCheck2, Eye, EyeOff, LoaderCircle, RefreshCw, Sparkles } from 'lucide-vue-next'
+import { ArrowRight, CalendarCheck2, Eye, EyeOff, LoaderCircle, Moon, RefreshCw, ShieldCheck, Sparkles, Sun } from 'lucide-vue-next'
 import EmailVerificationFields from '../components/EmailVerificationFields.vue'
 import ComplianceFooter from '../components/ComplianceFooter.vue'
 import { useAppStore } from '../stores/app'
@@ -22,6 +22,25 @@ const registrationNotice = computed(() => {
   if (store.registrationStatusChecked && !store.registrationEnabled) return '当前暂不开放新用户注册'
   return ''
 })
+
+// 用户端与管理端是两个独立应用（不同端口即不同源），这里只提供入口跳转，不共享登录态。
+// 默认按当前访问的主机名 + 管理端端口推导，与开发、容器部署的形态都一致；
+// 若以后管理端迁到独立域名或子路径，用 VITE_ADMIN_BASE_URL 覆盖即可。
+// 主机名统一归一到 127.0.0.1：localhost 与 127.0.0.1 是两个源，混用会让登录态对不上。
+function resolveHost(hostname: string) {
+  return hostname === 'localhost' ? '127.0.0.1' : hostname
+}
+
+const adminLoginUrl = computed(() => {
+  const configured = String(import.meta.env.VITE_ADMIN_BASE_URL || '').trim()
+  if (configured) return `${configured.replace(/\/+$/, '')}/login`
+  if (typeof window === 'undefined' || !window.location.hostname) return ''
+  return `${window.location.protocol}//${resolveHost(window.location.hostname)}:5174/login`
+})
+
+// 桌面端（Tauri）复用本页面：窗口内跳外链会整窗导航且没有地址栏回不来，
+// 而管理后台本就该用浏览器访问，所以桌面端不展示这个入口。
+const isDesktopShell = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)
 
 function switchTab(tab: 'login' | 'register') {
   if (tab === 'register' && !store.registrationEnabled) return
@@ -237,6 +256,23 @@ onBeforeUnmount(() => {
           <ArrowRight :size="17" />
         </button>
       </form>
+
+      <div class="login-footer">
+        <a v-if="activeTab === 'login' && !isDesktopShell" class="login-admin-entry" :href="adminLoginUrl">
+          <ShieldCheck :size="13" />
+          <span>管理员登录</span>
+        </a>
+        <button
+          type="button"
+          class="login-theme-toggle"
+          :title="store.theme === 'dark' ? '切换到日间模式' : '切换到夜间模式'"
+          :aria-label="store.theme === 'dark' ? '切换到日间模式' : '切换到夜间模式'"
+          @click="store.toggleTheme"
+        >
+          <Sun v-if="store.theme === 'dark'" :size="15" />
+          <Moon v-else :size="15" />
+        </button>
+      </div>
     </section>
 
     <ComplianceFooter />

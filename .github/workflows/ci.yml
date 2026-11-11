@@ -50,6 +50,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose config --quiet
+      # 工单截图的两处部署接线一旦被删，线上表现是 413 或重建容器后丢图，这里做静态兜底。
+      - name: Verify ticket upload wiring
+        run: |
+          grep -q 'client_max_body_size 13m' deploy/spa-nginx.conf
+          grep -q '/app/data/tickets' docker-compose.yml
+          grep -q 'DAYLIANE_TICKET_STORAGE_DIR' docker-compose.yml
 
   images:
     runs-on: ubuntu-latest

@@ -39,10 +39,10 @@ initializeLifecycle({
 push.initialize({
   onNavigate: navigateTo,
   onReceived: () => { unread.refresh() },
-  // 设备注册后端接口（/push/devices）待后端确认，404 等失败静默忽略
-  registerDevice: token => auth.authedRequest('/push/devices', {
+  // 设备登记：POST 注册/刷新，DELETE 注销；服务端按 token 唯一归属到当前账号
+  registerDevice: (token, platform) => auth.authedRequest('/push/devices', {
     method: 'POST',
-    body: JSON.stringify({ platform: 'android', token }),
+    body: JSON.stringify({ platform, token }),
   }),
   unregisterDevice: token => auth.authedRequest('/push/devices', {
     method: 'DELETE',

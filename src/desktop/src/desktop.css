@@ -290,6 +290,12 @@ input, textarea, [contenteditable="true"] { user-select: text; }
 .quick-create-kind { margin: 16px 2px 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: 7px; background: var(--surface-muted); padding: 3px; }
 .quick-create-kind button { min-height: 34px; display: flex; align-items: center; justify-content: center; gap: 6px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-strong); font-size: 11px; font-weight: 700; }
 .quick-create-kind button.active { background: var(--surface); color: var(--primary); box-shadow: 0 1px 4px color-mix(in srgb, var(--text-strong) 10%, transparent); }
+/* 极简录入模式开关（阶段 3）：只保留标题、时间、紧急度。 */
+.quick-minimal-row { margin: 10px 2px 0; }
+.quick-minimal-toggle { display: flex; align-items: center; gap: 7px; color: var(--muted-strong); font-size: 11px; cursor: pointer; user-select: none; }
+.quick-minimal-toggle input { width: 13px; height: 13px; margin: 0; flex: 0 0 auto; accent-color: var(--primary); }
+.quick-minimal-toggle span { font-weight: 700; color: var(--text-strong); }
+.quick-minimal-toggle small { color: var(--muted); font-size: 10px; }
 .quick-editor { display: grid; gap: 14px; padding: 17px 2px 28px; }
 .quick-editor-field { min-width: 0; display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }
 .quick-editor-field > span, .quick-editor-field > legend { display: flex; align-items: center; gap: 5px; color: var(--muted-strong); font-size: 10px; font-weight: 800; }
@@ -311,6 +317,8 @@ input, textarea, [contenteditable="true"] { user-select: text; }
 .quick-type-segments button.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
 .quick-editor-time-grid { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .quick-level-grid { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+/* 极简模式下疲劳度被隐藏，紧急度占满整行。 */
+.quick-level-grid.minimal { grid-template-columns: minmax(0, 1fr); }
 .quick-level-field legend { display: flex; align-items: center; gap: 5px; color: var(--muted-strong); font-size: 10px; font-weight: 800; }
 .quick-level-field legend svg { color: var(--primary); }
 .quick-level-options { min-width: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }

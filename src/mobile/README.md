@@ -3,18 +3,22 @@
 基于 Vue 3 + TypeScript + Vite + Pinia + Capacitor 的 iOS / Android 用户端 App。
 实施依据：`计划/移动端App开发计划.md`（v2.0）。
 
-## 当前进度（M0 / 阶段 1）
+## 当前进度（M0 / 阶段 5 主体页面）
 
 - 工程骨架：Vite + Vue 3 + TS + Pinia + Router + Capacitor，通过 `@web` 别名复用用户端 `types` / `api` / `utils`，不复制业务逻辑。
-- 登录链路：账号密码登录、邮箱验证码注册、忘记密码重置；会话启动恢复、Token 单飞刷新、退出登录。
+- 认证：账号密码登录、邮箱验证码注册、忘记密码重置、修改密码；会话启动恢复、Token 单飞刷新、退出登录。
 - Token 安全存储抽象（`src/platform/tokenStorage.ts`）：Access Token 仅内存；Refresh Token 原生端存 Capacitor Preferences，浏览器开发回退 localStorage。页面不得直接操作 localStorage。
 - 路由守卫：未登录访问业务页先回登录页，登录后回跳原目标（深链接处理顺序见计划 §7.3）。
+- 业务页面：首页、日程与月历、团队、团队任务（含执行人状态与重新分配）、通知与提醒、疲劳（调查/报表/设置）、工单、日历订阅、“我的”。
+- 推送：客户端已接入 APNs / FCM，Token 登记到后端 `POST /api/v1/push/devices`（V34）；服务端实际投递尚未接入。
+- 深链接 `dayline://` 与前后台生命周期已接入；Android 返回键与发布签名仍在计划中。
+- 测试：`tests/` 下 7 个测试文件、26 个用例。
 
 ## 开发
 
 ```bash
 npm install
-npm run dev        # 浏览器预览（127.0.0.1:5174），默认 API http://127.0.0.1:8080/api/v1
+npm run dev        # 浏览器预览（127.0.0.1:5174；与管理端默认端口冲突时加 -- --port 5175）
 npm run typecheck
 npm run build      # 产物输出到 dist/
 ```
@@ -25,10 +29,11 @@ npm run build      # 产物输出到 dist/
 
 ```bash
 npm run build
-npx cap add android   # 首次生成 android/ 工程
-npx cap sync android  # 之后每次构建后同步
+npx cap sync android  # 每次构建后同步
 npx cap open android  # 用 Android Studio 打开运行
 ```
+
+`android/` 工程已生成，不需要再执行 `cap add android`。
 
 注意：Android 模拟器访问宿主机后端不能用 `127.0.0.1`，需将 `VITE_API_BASE_URL`
 改为 `http://10.0.2.2:8080/api/v1`（模拟器）或宿主机局域网 IP（真机）后重新 build + sync。
@@ -43,9 +48,11 @@ iOS 平台目录与正式包需要 macOS + Xcode（计划 §12 风险表）：�
 
 ```text
 src/
-├── platform/    # TokenStorage 等原生能力抽象
-├── stores/      # 认证等移动端状态（业务 store 在阶段 2 复用 @web）
-├── router/      # 路由与登录守卫 / 深链接回跳
-├── views/       # 登录、注册、忘记密码、首页占位
+├── platform/    # TokenStorage、push、deepLink、lifecycle
+├── stores/      # auth、unread、theme、toast
+├── router/      # 24 条路由、登录守卫、深链接回跳
+├── views/       # 登录注册、日程、团队任务、通知、疲劳、工单、订阅
+├── components/  # ActionSheet、AppToast、StateBlock
+├── layouts/     # MainLayout（底部五 Tab）
 └── styles.css   # 移动基础样式（安全区域、44px 触控）
 ```

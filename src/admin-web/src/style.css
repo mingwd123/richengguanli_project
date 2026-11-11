@@ -707,6 +707,33 @@ code { background: var(--admin-surface-muted) !important; color: var(--admin-pri
 .login-form label.admin-remember-toggle { display: flex; align-items: center; gap: 6px; margin-top: -6px; font-size: 13px; font-weight: 500; cursor: pointer; user-select: none; }
 .login-form label.admin-remember-toggle input { width: 14px; height: 14px; flex: 0 0 auto; margin: 0; }
 .admin-login-note { margin-top: 14px; color: #82918f; font-size: 10px; text-align: center; }
+/* 登录页底部：返回用户端 + 主题切换。登录页原本没有切主题的入口，切到夜间后无法切回。 */
+.admin-login-footer {
+  margin-top: 12px;
+  padding-top: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-top: 1px solid #e0eae7;
+}
+.admin-back-link { display: inline-flex; align-items: center; gap: 5px; color: #08766f; font-size: 11px; font-weight: 700; text-decoration: none; }
+.admin-back-link:hover { text-decoration: underline; }
+.admin-theme-toggle {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid #e0eae7;
+  border-radius: 6px;
+  background: transparent;
+  color: #70817f;
+  cursor: pointer;
+}
+.admin-theme-toggle:hover { color: #08766f; border-color: #c9dedb; }
+.admin-theme-toggle .el-icon { font-size: 15px; }
 .login-page .toast { position: fixed; right: 22px; bottom: 22px; }
 [data-theme="dark"] .admin-login-visual { filter: brightness(.55) saturate(.8); }
 [data-theme="dark"] .login-page::before { background: rgba(8,17,16,.48); }
@@ -716,6 +743,9 @@ code { background: var(--admin-surface-muted) !important; color: var(--admin-pri
 [data-theme="dark"] .admin-login-panel-head h2 { color: var(--admin-text-strong); }
 [data-theme="dark"] .login-form label { color: var(--admin-secondary); }
 [data-theme="dark"] .admin-input input { border-color: var(--admin-border); background: var(--admin-surface-soft); color: var(--admin-text); }
+[data-theme="dark"] .admin-login-footer { border-top-color: rgba(255,255,255,.1); }
+[data-theme="dark"] .admin-back-link { color: var(--admin-primary); }
+[data-theme="dark"] .admin-theme-toggle { border-color: rgba(255,255,255,.14); color: var(--admin-secondary); }
 
 @keyframes adminPulse {
   0%, 100% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--admin-success) 14%, transparent); }

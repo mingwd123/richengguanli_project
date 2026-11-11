@@ -48,11 +48,16 @@ services:
       AI_API_KEY: ${AI_API_KEY:-}
       AI_API_KEY_ENCRYPTION_SECRET: ${AI_API_KEY_ENCRYPTION_SECRET:-}
       AI_ALLOWED_HOSTS: ${AI_ALLOWED_HOSTS:-api.deepseek.com}
+      DAYLIANE_TICKET_STORAGE_DIR: ${DAYLIANE_TICKET_STORAGE_DIR:-/app/data/tickets}
+      DAYLIANE_TICKET_MAX_FILE_SIZE: ${DAYLIANE_TICKET_MAX_FILE_SIZE:-11MB}
+      DAYLIANE_TICKET_MAX_REQUEST_SIZE: ${DAYLIANE_TICKET_MAX_REQUEST_SIZE:-13MB}
       APP_OPS_ENVIRONMENT: ${APP_OPS_ENVIRONMENT:-production}
       APP_OPS_STATUS_FILE: ${APP_OPS_STATUS_FILE:-/var/run/dayliane/ops-status.json}
       APP_OPS_BACKUP_MAX_AGE_HOURS: ${APP_OPS_BACKUP_MAX_AGE_HOURS:-26}
     volumes:
       - ./ops-status:/var/run/dayliane:ro
+      # 工单截图必须落在宿主机，否则重建容器后全部丢失（见 README「工单模块部署」）。
+      - ./data/tickets:/app/data/tickets
     depends_on:
       mysql:
         condition: service_healthy

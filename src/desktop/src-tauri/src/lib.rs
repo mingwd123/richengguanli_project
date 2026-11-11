@@ -164,6 +164,16 @@ fn set_pending_survey_menu(app: AppHandle, pending: bool) -> Result<(), String> 
     Ok(())
 }
 
+/// 阶段 9：前端异常落盘。前端只通过这个命令写日志，避免额外引入 npm 侧的 log 插件包。
+#[tauri::command]
+fn write_app_log(level: String, message: String) {
+    match level.as_str() {
+        "error" => tauri_plugin_log::log::error!("{message}"),
+        "warn" => tauri_plugin_log::log::warn!("{message}"),
+        _ => tauri_plugin_log::log::info!("{message}"),
+    }
+}
+
 /// 前端推送未读/逾期数量：托盘 tooltip 始终更新；任务栏角标在支持的平台
 ///（macOS Dock / Linux）生效，Windows 不支持 overlay 时静默跳过。
 #[tauri::command]
@@ -355,6 +365,12 @@ fn create_tray_icon() -> Image<'static> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 阶段 9：Rust panic 不会自动进 log 链，这里显式接进去，
+    // 同时保留 stderr 输出，便于开发期直接在终端看到。
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("panic: {info}");
+        tauri_plugin_log::log::error!("panic: {info}");
+    }));
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
@@ -389,11 +405,21 @@ pub fn run() {
                 })
                 .build(),
         )
-        .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // 崩溃 / 运行日志落盘（阶段 9）：写入应用日志目录，单文件 2MB 后轮转。
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(tauri_plugin_log::log::LevelFilter::Info)
+                .target(tauri_plugin_log::Target::new(
+                    tauri_plugin_log::TargetKind::LogDir { file_name: Some("dayliane".to_string()) },
+                ))
+                .max_file_size(2 * 1024 * 1024)
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             set_pending_survey_menu,
+            write_app_log,
             update_global_shortcut,
             update_search_shortcut,
             update_badge,
@@ -405,6 +431,25 @@ pub fn run() {
             offline_cache_write
         ])
         .setup(|app| {
+            // http 插件初始化在部分安全软件环境下会被拒绝（os error 5），
+            // 而 builder 链上的 .plugin() 失败会让整个应用直接崩掉。
+            // 这里改为在 setup 中注册并降级为告警：本地 API 请求走 WebView 的 browserFetch
+            // （后端 CORS 已放行 tauri.localhost），插件不可用不应导致应用无法启动。
+            if let Err(err) = app.handle().plugin(tauri_plugin_http::init()) {
+                eprintln!("http plugin init failed, falling back to webview fetch: {err}");
+            }
+            // 高 DPI（125%/150%）下窗口若按物理像素创建，WebView 内容会按缩放倍数放大，
+            // 导致右侧和底部被裁掉。这里按显示器工作区的物理尺寸重新设定窗口，避免显示不全。
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                if let Ok(Some(monitor)) = window.current_monitor() {
+                    let screen = monitor.size();
+                    // 留出任务栏与边框余量
+                    let width = ((screen.width as f64) * 0.86) as u32;
+                    let height = ((screen.height as f64) * 0.86) as u32;
+                    let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+                    let _ = window.center();
+                }
+            }
             app.manage(Mutex::new(TrayDynamicState::default()));
             app.manage(Mutex::new(GlobalShortcutState::default()));
             let menu = build_tray_menu(app.handle(), &TrayDynamicState::default())?;

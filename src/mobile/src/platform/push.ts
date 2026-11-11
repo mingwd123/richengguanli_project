@@ -6,13 +6,16 @@ const PUSH_TOKEN_KEY = 'dayline_push_token'
 const isNative = Capacitor.isNativePlatform()
 
 export type PushPermissionState = 'granted' | 'denied' | 'prompt' | 'unavailable'
+export type PushDevicePlatform = 'android' | 'ios'
+
+const platform: PushDevicePlatform = Capacitor.getPlatform() === 'ios' ? 'ios' : 'android'
 
 let initialized = false
 let deviceToken = ''
 let onNavigate: (route: string) => void = () => {}
 let onReceived: () => void = () => {}
 // 由 main.ts 注入，避免 platform 层直接依赖 Pinia 激活时序
-let registerDeviceFn: (token: string) => Promise<void> = async () => {}
+let registerDeviceFn: (token: string, platform: PushDevicePlatform) => Promise<void> = async () => {}
 let unregisterDeviceFn: (token: string) => Promise<void> = async () => {}
 
 async function savedToken(): Promise<string> {
@@ -39,12 +42,13 @@ export async function pushPermissionState(): Promise<PushPermissionState> {
 export const push = {
   /**
    * 初始化推送：请求权限、注册 APNs/FCM、监听 Token 与通知点击。
-   * 设备注册后端接口（POST/DELETE /push/devices）待后端确认，失败时静默忽略不阻塞登录链路。
+   * Token 拿到后调用 main.ts 注入的登记函数（POST /api/v1/push/devices），
+   * 失败时静默忽略，不阻塞登录链路。
    */
   async initialize(options: {
     onNavigate: (route: string) => void
     onReceived: () => void
-    registerDevice: (token: string) => Promise<void>
+    registerDevice: (token: string, platform: PushDevicePlatform) => Promise<void>
     unregisterDevice: (token: string) => Promise<void>
   }) {
     if (!isNative || initialized) return
@@ -64,7 +68,7 @@ export const push = {
       deviceToken = token.value
       await saveToken(token.value)
       // 推送 Token 更新：重新向服务端登记
-      await registerDeviceFn(token.value).catch(() => {})
+      await registerDeviceFn(token.value, platform).catch(() => {})
     })
     await PushNotifications.addListener('registrationError', () => {})
     await PushNotifications.addListener('pushNotificationReceived', () => onReceived())
@@ -75,14 +79,14 @@ export const push = {
 
     // 已持有 Token（升级/重装后 listeners 不一定立刻回调）时补登记一次
     deviceToken = deviceToken || await savedToken()
-    if (deviceToken) await registerDeviceFn(deviceToken).catch(() => {})
+    if (deviceToken) await registerDeviceFn(deviceToken, platform).catch(() => {})
   },
 
   /** 登录成功后补登记（例如首次启动时未登录）。 */
   async syncDeviceRegistration() {
     if (!isNative) return
     deviceToken = deviceToken || await savedToken()
-    if (deviceToken) await registerDeviceFn(deviceToken).catch(() => {})
+    if (deviceToken) await registerDeviceFn(deviceToken, platform).catch(() => {})
   },
 
   /** 退出登录前调用：注销服务端设备记录并清理本地 Token。 */

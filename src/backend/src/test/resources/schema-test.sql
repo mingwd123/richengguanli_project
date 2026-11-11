@@ -41,6 +41,7 @@ DROP TABLE IF EXISTS ticket_attachment;
 DROP TABLE IF EXISTS ticket_message;
 DROP TABLE IF EXISTS ticket;
 DROP TABLE IF EXISTS ticket_setting;
+DROP TABLE IF EXISTS push_device;
 DROP TABLE IF EXISTS team_setting;
 DROP TABLE IF EXISTS task_group;
 DROP TABLE IF EXISTS team_member;
@@ -678,3 +679,21 @@ CREATE TABLE team_setting (
 );
 
 INSERT INTO team_setting (id, enabled) VALUES (1, TRUE);
+
+-- ==================== 推送设备登记（V34） ====================
+
+CREATE TABLE push_device (
+  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT NOT NULL,
+  platform VARCHAR(20) NOT NULL,
+  token VARCHAR(512) NOT NULL,
+  app_version VARCHAR(40) NULL,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT uk_push_device_token UNIQUE (token),
+  CONSTRAINT chk_push_device_platform CHECK (platform IN ('android','ios'))
+);
+
+CREATE INDEX idx_push_device_user ON push_device (user_id, enabled);

@@ -1,9 +1,9 @@
 # Dayliane 日程提醒与任务协作系统
 
-> 更新日期：2026-09-23
-> 数据库迁移版本：V31（Flyway 共 31 个迁移脚本）
+> 更新日期：2026-10-24
+> 数据库迁移版本：V34（Flyway 共 34 个迁移脚本）
 
-Dayliane 是一个面向个人和小团队的日程规划、任务协作、疲劳评估与问题反馈系统，采用前后端分离的模块化单体架构。当前包含用户网页端、管理后台、Spring Boot 后端和 Tauri 桌面端四个交付物。
+Dayliane 是一个面向个人和小团队的日程规划、任务协作、疲劳评估与问题反馈系统，采用前后端分离的模块化单体架构。当前包含用户网页端、管理后台、Spring Boot 后端、Tauri 桌面端和 Capacitor 移动端五个交付物。
 
 ## 项目定位
 
@@ -89,16 +89,23 @@ Dayliane 是一个面向个人和小团队的日程规划、任务协作、疲�
 - 系统托盘与托盘菜单跳转、未填调查提醒、窗口置顶、透明度调节和原生通知
 - 桌面偏好设置与自定义标题栏
 
+**移动端（Capacitor 7）**
+
+- `src/mobile` 以 `@web` 复用用户端类型、API 与 store，页面按单手操作重排：登录注册、忘记密码、首页、日程与月历、团队任务、通知、疲劳、工单、日历订阅等 24 条路由
+- Access Token 仅内存持有，Refresh Token 存原生 Preferences；并发请求单飞刷新，页面不直接操作 localStorage
+- 推送：客户端已接入 APNs / FCM token，并登记到后端 `POST /api/v1/push/devices`（V34）；FCM / APNs 服务端实际投递尚未接入
+- 深链接 `dayline://` 与前后台生命周期已接入；iOS 工程需在 macOS 生成（Android 返回键适配仍在计划中）
+
 ### 当前交付边界
 
 - 疲劳评估只处理个人日程；团队任务完成疲劳按执行人单独记录并只计入完成日展示负荷，不参与个人承受上限校准。
 - 疲劳结果只用于个人日程规划参考，不构成医疗诊断或健康建议。
 - 负荷按日程归属日期计算，预计投入时间、实际投入时间和跨多天精确分摊仍属于后续增强。
-- 工单模块默认关闭；截图存放于后端本地目录（`DAYLIANE_TICKET_STORAGE_DIR`，默认 `./data/tickets`），容器部署必须挂宿主机卷，否则重建容器后截图丢失。
+- 工单模块默认关闭；截图存放于后端本地目录（`DAYLIANE_TICKET_STORAGE_DIR`，本机默认 `./data/tickets`，Compose 为 `/app/data/tickets` 并挂载宿主机 `./data/tickets`），备份或迁移时需连同该目录一起带走。
 - 工单限流、登录失败限流和邮箱敏感操作限流都保存在**单个后端进程内存**中，多实例部署需要在可信网关补同等限流，或改用共享的分布式计数存储。
 - 桌面端已在 Windows 150% 缩放下完成实机验收；版本化安装包、自动更新、100%/125% 缩放复核和回滚演练仍是发布前门禁。根目录现有 `Dayliane-timeline.exe` 是早前打包的版本，尚未用当前源码重新打包。
-- 移动端尚未交付，`android-app/` 目前只是空目录占位。
-- 当前服务器部署为公网 IP + HTTP（尚无域名与 HTTPS），异地自动备份和服务器重启恢复演练未完成，详见 [服务器部署记录](./部署记录.md)。
+- 移动端已交付 M1 主体页面（`src/mobile`）：登录/注册/改密、首页、日程、团队任务、通知、疲劳、工单、日历订阅；推送目前只完成设备登记，FCM / APNs 实际投递尚未接入；iOS 工程需在 macOS 生成。
+- 当前服务器部署为公网 IP + HTTP（尚无域名与 HTTPS），异地自动备份和服务器重启恢复演练未完成。
 
 业务边界、接口、算法与验收记录见：
 
@@ -111,9 +118,10 @@ Dayliane 是一个面向个人和小团队的日程规划、任务协作、疲�
 ## 技术架构
 
 ```text
- web-user :5173 ──────┐
- admin-web :5174 ─────┼── HTTP / JSON ──> Spring Boot API :8080 ──> MySQL 8.4
- desktop / Tauri 2 ───┘                         └───────────────> AI Provider
+ web-user :5173 ───────┐
+ admin-web :5174 ──────┤
+ desktop / Tauri 2 ────┼── HTTP / JSON ──> Spring Boot API :8080 ──> MySQL 8.4
+ mobile / Capacitor 7 ─┘                         └─────────────> AI Provider
 ```
 
 技术栈：
@@ -122,6 +130,7 @@ Dayliane 是一个面向个人和小团队的日程规划、任务协作、疲�
 - 用户端：Vue 3、Vite、Vue Router、Pinia、lucide 图标、Vitest
 - 管理后台：Vue 3、Vite、Element Plus、Pinia、Vitest
 - 桌面端：Tauri 2、Vue 3、TypeScript、Vite、Rust/Cargo
+- 移动端：Capacitor 7、Vue 3、TypeScript、Vite、Pinia、Vitest
 - AI：由后端统一调用，支持管理端维护的加密 Key 池和环境变量兜底
 - 工单截图：后端本地目录存储，读取必须带鉴权，不做永久公开地址
 
@@ -129,31 +138,30 @@ Dayliane 是一个面向个人和小团队的日程规划、任务协作、疲�
 
 ```text
 .
-├─ .github/workflows/ci.yml   CI：后端测试、用户端与管理端测试/类型检查/构建、Compose 校验与镜像构建（桌面端未纳入 CI）
+├─ .github/workflows/ci.yml   CI：后端测试、用户端与管理端测试/类型检查/构建、Compose 校验与镜像构建（桌面端与移动端未纳入 CI）
 ├─ .env.docker.example        Docker 环境变量模板
 ├─ README.md
-├─ 启动.md                    本机启动指南（端口约定与排障）
-├─ 部署记录.md                服务器部署记录与维护手册
-├─ 项目提示.md
-├─ start-backend-java17.cmd   本机后端启动脚本（自动加载根目录 .env）
 ├─ docker-compose.yml
 ├─ deploy/                    SPA 容器内的 Nginx 配置
 ├─ design/                    架构、数据库与 API 设计文档
+├─ ops/                       管理端运维采集脚本与 systemd 示例
 ├─ 计划/
 │  ├─ 后续计划.md
 │  ├─ 日程提醒App计划文档.md
 │  ├─ 桌面端计划v2.2.1.md
-│  ├─ 管理端计划v2.3.1.md
 │  ├─ 移动端App开发计划.md
+│  ├─ 移动端接口联调文档.md
 │  ├─ 工单模块开发.md
-│  └─ 已完成/                  已交付并归档的计划
-├─ android-app/               移动端占位目录（尚未开发）
+│  ├─ 疲劳计量优化与冷启动修复计划.md
+│  ├─ 疲劳计量模式评估与演进计划.md
+│  └─ 已完成/                  已交付并归档的计划（含管理端 v2.3.1）
 ├─ logs/                      运行时日志和调试输出
 └─ src/
    ├─ backend/                Spring Boot 后端
    ├─ web-user/               Vue 用户网页端
    ├─ admin-web/              Vue 管理后台
-   └─ desktop/               Tauri 桌面端（Rust 层位于 src/desktop/src-tauri）
+   ├─ desktop/               Tauri 桌面端（Rust 层位于 src/desktop/src-tauri）
+   └─ mobile/                Capacitor 移动端（android/ 工程已生成）
 ```
 
 完整桌面工作台通过 `@web` 复用用户端页面；快捷小窗口是同一主窗口的 `quickTimeline` 模式，不是独立的第二个窗口。
@@ -162,7 +170,7 @@ Dayliane 是一个面向个人和小团队的日程规划、任务协作、疲�
 
 - Flyway 在 dev 与 prod 都启用，**重启后端即自动应用迁移**；测试 profile 关闭 Flyway，改用 `src/test/resources/schema-test.sql`。
 - 迁移脚本只增不改：已执行过的版本不得修改，新变更追加新的版本号。
-- 当前最高版本 **V31**：V30 增加管理端数据视图、系统状态、AI 配额和安全遥测基础表；V31 增加风险复核、AI 配额覆盖规则、告警分类，以及 AI 团队 / 失败类型 / 延迟字段。工单模块仍由 V29 提供 8 张表（`ticket_setting`、`ticket`、`ticket_message`、`ticket_attachment`、`ticket_follow`、`ticket_reaction`、`ticket_event`、`ticket_idempotency`）。
+- 当前最高版本 **V34**：V30 增加管理端数据视图、系统状态、AI 配额和安全遥测基础表；V31 增加风险复核、AI 配额覆盖规则与告警分类；V32 增加疲劳时长快照与冷启动先验；V33 增加团队模块开关（`team_setting`）；V34 增加移动端推送设备登记表（`push_device`）。工单模块仍由 V29 提供 8 张表（`ticket_setting`、`ticket`、`ticket_message`、`ticket_attachment`、`ticket_follow`、`ticket_reaction`、`ticket_event`、`ticket_idempotency`）。
 - 真实 MySQL 迁移路径测试需要环境变量 `DAYLIANE_TEST_MYSQL_URL` / `DAYLIANE_TEST_MYSQL_USERNAME` / `DAYLIANE_TEST_MYSQL_PASSWORD`，未提供时相关用例会被跳过。
 - 演示/种子账号（V2、V4、V6）在生产配置下已由 V11 改写为 BCrypt 哈希并置为停用；开发环境由 `DEMO_DATA_ENABLED` 重新初始化本地演示数据。
 - 数据库名称统一使用 `dayline`；`dayliane` 仅保留为产品标识、Java 包名和历史目录名。
@@ -173,7 +181,7 @@ AI 调用统一经过后端，前端不会保存或暴露明文 AI Key。
 
 ### 环境变量
 
-`src/backend/application-example.env` 提供后端基础变量模板，`.env.docker.example` 提供 Docker 模板。Spring Boot 不会自动读取前者，请通过终端、IDE 或部署环境显式注入（本机可用 `start-backend-java17.cmd` 自动加载根目录 `.env`）。主要变量如下：
+`src/backend/application-example.env` 提供后端基础变量模板，`.env.docker.example` 提供 Docker 模板。Spring Boot 不会自动读取前者，请通过终端、IDE 或部署环境显式注入（仓库不再附带自动加载 `.env` 的启动脚本，写法见「本地开发」）。主要变量如下：
 
 ```text
 SPRING_PROFILES_ACTIVE
@@ -266,13 +274,16 @@ cd .\src\backend
 .\mvnw.cmd spring-boot:run
 ```
 
-仓库另提供本机辅助脚本 `start-backend-java17.cmd`，它会自动加载根目录 `.env` 并把 `JAVA_HOME` 指向 `D:\JDK(java)`。如果本机路径不同，请先调整脚本内的 `JAVA_HOME`：
+默认地址：`http://localhost:8080`
+
+仓库不再提供 `start-backend-java17.cmd`。如果本机 `JAVA_HOME` 不是 JDK 17（例如指向 JDK 8），请先在当前终端切换，否则编译会在文本块和 `switch` 表达式上报语法错误：
 
 ```powershell
-.\start-backend-java17.cmd
+$env:JAVA_HOME = 'D:\JDK(java)'
+$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 ```
 
-默认地址：`http://localhost:8080`
+Spring Boot 不会自动读取根目录 `.env`，需要先在终端注入其中的变量（如 `DB_PASSWORD`、`JWT_SECRET`、`EMAIL_OTP_SECRET`）再启动。
 
 ### 启动用户网页端
 
@@ -312,6 +323,18 @@ npm run dev -- --port 1420
 
 Tauri 窗口默认尺寸为 `1280 × 800`，完整工作台最小尺寸约为 `1024 × 680`；快捷时间轴约为 `468 × 760`，最小约为 `420 × 600`。
 
+### 启动移动端（浏览器预览）
+
+```powershell
+cd .\src\mobile
+npm install
+npm run dev
+```
+
+默认地址：`http://127.0.0.1:5174`。该端口与管理后台默认端口相同，需要同时启动时用 `npm run dev -- --port 5175` 覆盖。
+
+真机 / 模拟器调试需先 `npm run build`，再 `npx cap sync android` 后用 Android Studio 打开 `src/mobile/android`；模拟器访问宿主机后端要把 `VITE_API_BASE_URL` 改成 `http://10.0.2.2:8080/api/v1`。
+
 ### 工单模块本地调试
 
 - 模块默认关闭：用超级管理员登录管理端「工单管理」开启，或直接改 `ticket_setting` 表的 `enabled` 字段。
@@ -347,18 +370,25 @@ npm run tauri:build
 cd .\src-tauri
 cargo check
 cargo test
+
+# 移动端
+cd ..\..\mobile
+npm test
+npm run typecheck
+npm run build
 ```
 
 打包前请确认构建产物不会覆盖根目录当前版本的 `Dayliane-timeline.exe`。新桌面包应输出到独立的版本目录，完成 Windows 实机验证后再决定是否替换默认启动程序。
 
-最近一次全量回归基线（2026-09-23）：
+最近一次全量回归基线（2026-10-24）：
 
 | 目标 | 结果 |
 | --- | --- |
-| 后端 `mvn clean test`（含真实 MySQL 迁移 V1→V31） | 241 项，240 通过，1 跳过 |
-| 用户端 | 76 项通过，`typecheck` 无报错 |
-| 管理端 | 55 项通过，`build` 通过 |
-| 桌面端 | 25 项通过，`typecheck` 无报错 |
+| 后端 `mvn test`（H2 测试 schema；未配置真实 MySQL 时迁移路径用例跳过） | 264 项，263 通过，1 跳过 |
+| 用户端 | 77 项通过 |
+| 管理端 | 55 项通过 |
+| 桌面端 | 32 项通过 |
+| 移动端 | 26 项通过，`typecheck` 无报错 |
 
 ## Docker 部署
 
@@ -378,34 +408,38 @@ docker compose up --build -d
 - 管理端：`http://127.0.0.1:5174`
 - 后端健康检查：`http://127.0.0.1:8080/actuator/health`
 
-Docker Compose 当前负责后端、MySQL、用户端和管理端；桌面端需要在 Windows 客户端单独构建和运行。内部提醒扫描接口必须携带 `X-Internal-Token`，值为部署环境中的 `REMINDER_SCAN_TOKEN`。
+Docker Compose 当前负责后端、MySQL、用户端和管理端；桌面端与移动端需要在客户端单独构建和运行。内部提醒扫描接口必须携带 `X-Internal-Token`，值为部署环境中的 `REMINDER_SCAN_TOKEN`。
 
-### 启用工单模块前必须补齐两处部署配置
+### 工单模块部署（已在仓库内配置）
 
-1. **截图持久化**：`docker-compose.yml` 目前没有为后端挂载附件目录，也没有透传 `DAYLIANE_TICKET_STORAGE_DIR`。使用工单模块前需要给 `backend` 增加卷映射（例如 `./data/tickets:/app/data/tickets`）并设置 `DAYLIANE_TICKET_STORAGE_DIR=/app/data/tickets`，否则重建容器后所有截图丢失。
-2. **Nginx 上传上限**：Docker 中用户端以 `VITE_API_BASE_URL=/api/v1` 构建，上传请求经容器内 Nginx（`deploy/spa-nginx.conf`）转发到后端；该配置未设置 `client_max_body_size`，Nginx 默认 1MB 会让超过 1MB 的截图返回 413。启用工单前需要在 `location /api/` 中加入 `client_max_body_size 13m;`。
+1. **截图持久化**：`docker-compose.yml` 已把宿主机 `./data/tickets` 挂载到后端 `/app/data/tickets`，并透传 `DAYLIANE_TICKET_STORAGE_DIR=/app/data/tickets`。首次启动前确认宿主机目录可写；备份或迁移服务器时要把该目录一起带走，否则重建容器后截图丢失。
+2. **Nginx 上传上限**：`deploy/spa-nginx.conf` 已在 `location /api/` 设置 `client_max_body_size 13m;`，与后端 11MB 单文件上限匹配。更新配置后需要重建 `web-user` 镜像（`docker compose up -d --build web-user`）才会生效。
+
+> 推送设备登记表 `push_device` 由 V34 在后续启动时自动创建；Compose 不需要额外配置。FCM / APNs 实际投递仍未接入。
 
 六个 `DAYLIANE_FATIGUE_*` 变量当前未由 `docker-compose.yml` 显式透传，容器部署默认使用上方标注的默认值；如需覆盖，应将对应变量加入后端服务的 `environment` 配置。腾讯云 SES 默认关闭，启用前必须完成发信域名、发信地址和模板审核，并通过环境变量注入凭证，不能把密钥提交到仓库。
 
-用户端、管理端和桌面端的 API 地址分别参考各目录下的 `.env.example`，默认后端地址为 `http://localhost:8080/api/v1`（桌面端默认使用 `127.0.0.1`）。
+用户端、管理端、桌面端和移动端的 API 地址分别参考各目录下的 `.env.example`（移动端为 `.env.development` / `.env.production`），默认后端地址为 `http://localhost:8080/api/v1`（桌面端与移动端默认使用 `127.0.0.1`）。
 
 ## 相关文档
 
-- [启动说明](./启动.md)
-- [服务器部署记录](./部署记录.md)
 - [总体产品与版本计划](./计划/日程提醒App计划文档.md)
 - [后续计划（公开部署前门禁）](./计划/后续计划.md)
 - [工单模块开发计划](./计划/工单模块开发.md)
 - [桌面端计划 v2.2.1](./计划/桌面端计划v2.2.1.md)
-- [管理端计划 v2.3.1](./计划/管理端计划v2.3.1.md)
+- [管理端计划 v2.3.1](./计划/已完成/管理端计划v2.3.1.md)
 - [移动端 App 开发计划](./计划/移动端App开发计划.md)
+- [移动端接口联调文档](./计划/移动端接口联调文档.md)
+- [疲劳计量优化与冷启动修复计划](./计划/疲劳计量优化与冷启动修复计划.md)
+- [疲劳计量模式评估与演进计划](./计划/疲劳计量模式评估与演进计划.md)
+- [运维采集说明](./ops/README.md)
 - 已完成计划归档：[计划/已完成](./计划/已完成)
 
 ## 后续规划
 
 1. 推进桌面端 v2.2.1：常驻工作台、全局搜索启动器、悬浮待办、任务栏角标、专注联动勿扰与崩溃日志，并补齐版本化安装包与自动更新
 2. 推进管理端 v2.3.1：图表式数据视图（趋势、分布、下钻与预警）与账号风控、备份监控、AI 额度控制
-3. 移动端 App 方案落地（`android-app/` 目前为空占位），覆盖设备注册、深链接和原生推送
+3. 移动端阶段 5：设备登记已落地，继续接入 FCM / APNs 服务端投递、真机验收与发布签名
 4. 为个人日程增加预计投入时间、实际投入时间和跨多天负荷精确分摊
 5. 完成公开部署收尾：域名、HTTPS、数据库异地备份、重启恢复演练与安全验收
 6. 扩展文件附件、评论、周期任务的更细粒度配置等能力
