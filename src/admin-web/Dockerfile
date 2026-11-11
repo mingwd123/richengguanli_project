@@ -6,6 +6,8 @@ COPY src/admin-web/ ./
 COPY src/web-user/image /workspace/src/web-user/image
 ARG VITE_API_BASE_URL=/api/v1
 ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
+ARG VITE_BASE_PATH=/admin/
+ENV VITE_BASE_PATH=$VITE_BASE_PATH
 RUN npm run build
 
 FROM nginx:1.27-alpine

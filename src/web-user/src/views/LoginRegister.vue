@@ -35,6 +35,7 @@ const adminLoginUrl = computed(() => {
   const configured = String(import.meta.env.VITE_ADMIN_BASE_URL || '').trim()
   if (configured) return `${configured.replace(/\/+$/, '')}/login`
   if (typeof window === 'undefined' || !window.location.hostname) return ''
+  if (window.location.protocol === 'https:') return `${window.location.origin}/admin/login`
   return `${window.location.protocol}//${resolveHost(window.location.hostname)}:5174/login`
 })
 
