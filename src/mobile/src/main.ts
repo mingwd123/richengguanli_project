@@ -3,17 +3,37 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import './styles.css'
+import '@web/ui-foundations.css'
 import { useAuthStore } from '@/stores/auth'
 import { useUnreadStore } from '@/stores/unread'
 import { useThemeStore } from '@/stores/theme'
 import { initializeDeepLinks } from '@/platform/deepLink'
 import { initializeLifecycle } from '@/platform/lifecycle'
 import { push } from '@/platform/push'
+import { communityClientKey } from '@web/stores/communityClient'
+import { useToast } from '@/stores/toast'
+import { setDisplayTimezone } from '@web/utils/helpers'
+import { ref } from 'vue'
+import type { UserProfile } from '@web/types'
 
 const app = createApp(App).use(createPinia()).use(router)
-app.mount('#app')
-
 const auth = useAuthStore()
+const profile = ref<UserProfile | null>(null)
+app.provide(communityClientKey, {
+  get loggedIn() { return !!auth.accessToken },
+  get token() { return auth.accessToken },
+  get profile() { return profile.value },
+  schedulesPath: '/schedule',
+  request: auth.authedRequest,
+  async loadAll() {
+    profile.value = null
+    const current = await auth.authedRequest<UserProfile>('/user/profile')
+    profile.value = current
+    setDisplayTimezone(current.timezone)
+  },
+  notify: useToast().show,
+})
+app.mount('#app')
 const unread = useUnreadStore()
 useThemeStore().initialize()
 

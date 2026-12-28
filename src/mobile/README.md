@@ -16,9 +16,19 @@
 
 ## 开发
 
+日常界面评审默认打开[浏览器手机预览](http://127.0.0.1:5175/preview.html)。先按[本地启动说明](../../README.md#启动移动端浏览器预览)启动后端，从 `src/mobile` 目录执行以下命令。首次运行或依赖变更时安装两端依赖，平时只需最后一行。
+
 ```bash
+npm --prefix ../web-user install
 npm install
-npm run dev        # 浏览器预览（127.0.0.1:5174；与管理端默认端口冲突时加 -- --port 5175）
+node ../../ops/mobile-preview.mjs
+```
+
+默认尺寸为 390 × 844，可在顶部切换尺寸和页面。界面重建范围与猫猫状态见[移动端 UI 重建计划](../../计划/已完成/移动端UI重建计划.md)。
+
+### 检查与构建
+
+```bash
 npm run typecheck
 npm run build      # 产物输出到 dist/
 ```

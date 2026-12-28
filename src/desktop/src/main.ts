@@ -4,8 +4,8 @@ import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import App from './App.vue'
 import router from './router'
 import { runningInTauri, writeAppLog } from './services/native'
-import { initializeOffline } from './services/offline'
 import '@web/style.css'
+import '@web/ui-foundations.css'
 import './desktop.css'
 
 if (runningInTauri) {
@@ -22,9 +22,6 @@ if (runningInTauri) {
     }
     return nativeFetch(input, init)
   }
-  // 离线草稿/快照只在主窗口启用；悬浮小窗不注册，避免多 webview 写同一缓存文件。
-  if (!window.location.hash.startsWith('#/mini-todos')) void initializeOffline()
-
   // 阶段 9：未捕获异常与未处理的 Promise 拒绝写入本地日志，崩溃后可回溯。
   window.addEventListener('error', (event) => {
     writeAppLog('error', `uncaught error: ${event.message} @ ${event.filename}:${event.lineno}:${event.colno}`)

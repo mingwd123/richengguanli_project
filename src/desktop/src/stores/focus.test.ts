@@ -1,0 +1,23 @@
+import {it,expect,vi} from 'vitest'
+import {useFocus} from './focus'
+vi.mock('../services/native',()=>({updateTrayFocus:vi.fn(),sendPlainNotification:vi.fn()}))
+it('excludes paused time, never double counts a break, isolates users',()=>{
+  vi.useFakeTimers()
+  const f=useFocus()
+  f.setOwner(1)
+  f.setWorkMinutes(5)
+  f.start({id:1,kind:'schedule',title:'test'})
+  vi.advanceTimersByTime(60000)
+  f.toggle()
+  vi.advanceTimersByTime(120000)
+  f.stop()
+  expect(f.records.value[0].actualMinutes).toBe(1)
+  f.start()
+  vi.advanceTimersByTime(300000)
+  expect(f.phase.value).toBe('break')
+  f.stop()
+  expect(f.records.value.length).toBe(2)
+  f.setOwner(2)
+  expect(f.records.value).toHaveLength(0)
+  vi.useRealTimers()
+})

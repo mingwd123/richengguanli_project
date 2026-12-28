@@ -9,7 +9,16 @@ spring:
   sql:
     init:
       mode: always
-      schema-locations: classpath:schema-test.sql,classpath:db/migration/V30__admin_observability.sql,classpath:db/migration/V31__admin_workflows.sql
+      schema-locations:
+        - classpath:schema-test.sql
+        - classpath:db/migration/V30__admin_observability.sql
+        - classpath:db/migration/V31__admin_workflows.sql
+        - classpath:db/migration/V37__community.sql
+        - classpath:db/migration/V38__community_discussion.sql
+        - classpath:db/migration/V39__community_featured.sql
+        - classpath:db/migration/V40__community_appeals.sql
+        - classpath:db/migration/V41__community_image_moderation.sql
+        - classpath:db/migration/V42__schedule_attachment.sql
 
 app:
   http:

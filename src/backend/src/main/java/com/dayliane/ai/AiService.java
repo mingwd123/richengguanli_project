@@ -131,7 +131,7 @@ public class AiService {
 
     public Map<String, Object> dailyPlan(long userId, boolean recordUsage) {
         String context = dailyContext(userId);
-        return suggest(userId, "daily_plan", context, "Return JSON only: {\"suggestion\":\"\"}. The suggestion must be written in Chinese. Give a concise daily plan using only this user's items:\n", recordUsage);
+        return suggest(userId, "daily_plan", context, "Return JSON only: {\"suggestion\":\"\"}. The suggestion must be written in Chinese. Respect recovery appointments. When prioritizeBreak is true, put a rest suggestion first. When load is high, suggest a break and lighter work. Never subtract recovery from workload or change appointments. Give a concise daily plan using only this user's items:\n", recordUsage);
     }
 
     public Map<String, Object> optimizeTaskDescription(long userId, String text, boolean recordUsage) {
@@ -141,6 +141,114 @@ public class AiService {
     public Map<String, Object> optimizeTaskDescription(long userId, String text, boolean recordUsage, Long teamId) {
         requireText(text);
         return suggest(userId, "task_description_optimize", text, "Return JSON only: {\"description\":\"\"}. Improve this task description while preserving its intent:", recordUsage, teamId);
+    }
+
+    Map<?, ?> assistantIntent(long userId, String text, LocalDate today) {
+        String prompt = """
+                Today in the user's timezone is %s. Parse one request to move existing personal tasks or
+                plan the user's remaining time. Return only JSON. Never output IDs or write operations.
+                {"action":"move","from":"YYYY-MM-DD","to":"YYYY-MM-DD","keyword":"","maxUrgency":5,
+                 "target":"YYYY-MM-DD","at":"HH:mm","after":"HH:mm","before":"HH:mm","gentle":false}
+                from/to inclusive select original dates, default today. keyword is the exact task or group
+                substring, empty for all. maxUrgency is 3 for nonurgent only, 2 for unimportant, 5 for all.
+                target is first day to fit tasks. Use empty target to keep each original date.
+                at is a requested exact start on the target day. after and before filter ORIGINAL start
+                hours, e.g. afternoon 12:00 to 18:00. Use empty strings for unspecified times.
+                Set gentle true for fatigue. For a request to keep urgent items today and postpone the rest,
+                use maxUrgency 3 and target tomorrow. For requests to clear a time range move to the next
+                available day unless a different target is given. Return {"action":"unsupported"} for
+                creation, cancellation, splitting, unrelated or ambiguous requests or unsupported constraints.
+                User text follows:
+                """.formatted(today);
+        Object intent = suggest(userId, "assistant_intent", text, prompt, true).get("intent");
+        if (intent instanceof Map<?, ?> map && "move".equals(map.get("action"))) return map;
+        throw new BusinessException(400, "请说明要调整的已有日程和目标时间，例如把今天的学习移到明晚八点");
+    }
+
+    Map<String,Object> companionMessage(long uid, Map<String,Object> facts) {
+        if (!aiRecordEnabled(uid)) throw new BusinessException(400,"请先在个人设置中开启 AI 数据记录");
+        try {
+            var response = analysis(uid,"cat_companion",facts,"""
+                    Return JSON only {"suggestion":"..."}. Speak as a friendly cat in conversational Chinese,
+                    in one or two short sentences under 65 Chinese characters. Use one detail from these
+                    anonymous local-day facts and give one practical action. Match the supplied tone: gentle, lively, aloof (brief but kind), sleepy or disciplined. For high fatigue offer rest.
+                    Do not invent tasks or feelings, give medical advice, imply a change, or guilt the user.
+                    """);
+            return Map.of("message",response.get("suggestion"),"model",response.get("model"));
+        } catch (BusinessException ex) {
+            throw new BusinessException(ex.getCode(),failureNotice(ex));
+        }
+    }
+
+    Map<String,Object> assistantReview(long userId, Map<String,Object> facts) {
+        return analysis(userId,"assistant_review",facts,"""
+                Return JSON only {"suggestion":"..."}. In Chinese give two brief observations grounded in
+                the supplied numbers and one actionable next step. Mention missing samples if relevant.
+                Do not infer hours worked, medical causes, or claim any schedule was changed.
+                """);
+    }
+
+    Map<String,Object> prioritize(long userId, String mode, Map<String,Object> facts) {
+        return analysis(userId,"assistant_"+mode,facts,"""
+                Plan the supplied personal appointments using the user's local time and available window.
+                IDs are temporary numbers 1 through count. Consider urgency (5 highest), fatigue (5 hardest),
+                duration, original time, overdue work, fixed commitments and the requested style.
+                Return JSON only {"suggestion":"...","order":[2,1],"defer":[1]}.
+                Order MUST be a permutation of all supplied numbers, exactly once, most important first.
+                Defer is an optional subset of nonurgent tasks to start no earlier than tomorrow. Avoid
+                deferring unless today's capacity is limited or the user requests a lighter day.
+                In suggestion give concise Chinese reasoning based on these facts and a practical first step.
+                Do not mention IDs, invent titles, assign times, or say work has been moved. The server finds slots.
+                """);
+    }
+
+    private Map<String,Object> analysis(long uid,String feature,Map<String,Object> facts,String instructions) {
+        String data;
+        try { data = objectMapper.writeValueAsString(facts); }
+        catch (java.io.IOException ex) { throw new BusinessException(400,"无法准备排程数据"); }
+        if (data.length()>MAX_INPUT_LENGTH) throw new BusinessException(400,"分析数据过多，请缩小范围");
+        return suggest(uid,feature,data,instructions,true);
+    }
+
+    static String failureNotice(BusinessException ex) {
+        String message = ex.getMessage();
+        if (message.startsWith("AI_QUOTA_EXCEEDED")) return "AI 使用额度已用完";
+        return switch (message) {
+            case "AI service is disabled" -> "后台未启用 AI 服务";
+            case "AI configuration is incomplete" -> "AI 配置不完整，请检查模型和可用密钥";
+            case "AI service returned an invalid response" -> "模型返回的内容无法用于排程，请重试";
+            case "AI authentication failed" -> "模型服务拒绝了密钥或访问权限，请检查后台 AI 配置";
+            case "AI provider rate limited" -> "模型服务限流或额度不足，请稍后再试";
+            default -> "未获得有效的模型结果，请检查管理端 AI 调用记录";
+        };
+    }
+
+    public Map<String,Object> analyzeFortnight(long uid, boolean enabled) {
+        var result = arrangeSchedules(uid,enabled);
+        if (!enabled) return result;
+        int count = (int)result.get("pendingCount");
+        if (count==0) {
+            result.put("source","empty");
+            return result;
+        }
+        try {
+            var response = analysis(uid,"schedule_fortnight",Map.of("days",result.get("days"),"pending",count),"""
+                    Analyze the next 14 days of pending work, using only the anonymous daily aggregates.
+                    Each day includes count, urgent count, known minutes and estimated load score (75 is high).
+                    Return JSON only {"suggestion":"...","focusDate":"YYYY-MM-DD"}.
+                    Choose a supplied day with tasks. In concise Chinese compare specific dates, explain
+                    why this day deserves attention and suggest a concrete next step. If evidence is thin
+                    say so. Never invent tasks, availability, deadlines or actual work durations.
+                    """);
+            result.put("source","ai");
+            result.put("summary",response.get("suggestion"));
+            result.put("focusDate",response.get("focusDate"));
+            result.put("model",response.get("model"));
+        } catch (BusinessException ex) {
+            result.put("source","rules");
+            result.put("error",failureNotice(ex));
+        }
+        return result;
     }
 
     public Map<String, Object> arrangeSchedules(long userId, boolean recordUsage) {
@@ -167,13 +275,18 @@ public class AiService {
         Map<Integer, BigDecimal> weights = weightIndex(profile);
 
         List<Map<String, Object>> rows = jdbc.query(
-                "select id,title,time_type timeType,start_time startTime,deadline_time deadlineTime,fatigue_level fatigueLevel from schedule where user_id=? and deleted_at is null and status='pending'",
+                "select id,title,time_type timeType,start_time startTime,deadline_time deadlineTime,end_time endTime,urgency_level urgency,expected_minutes minutes,fatigue_level fatigueLevel from schedule where user_id=? and recovery_type is null and deleted_at is null and status='pending'",
                 (rs, i) -> {
                     Map<String, Object> row = new LinkedHashMap<>();
                     row.put("id", rs.getLong("id"));
                     row.put("title", nullToEmpty(rs.getString("title")));
                     row.put("plannedDate", plannedDate(rs.getString("timeType"), rs.getTimestamp("startTime"), rs.getTimestamp("deadlineTime"), zone));
                     row.put("fatigueLevel", rs.getInt("fatigueLevel"));
+                    row.put("urgent",rs.getInt("urgency")>=4);
+                    long minutes = rs.getLong("minutes");
+                    if (minutes==0 && rs.getTimestamp("startTime")!=null && rs.getTimestamp("endTime")!=null)
+                        minutes = Duration.between(rs.getTimestamp("startTime").toInstant(),rs.getTimestamp("endTime").toInstant()).toMinutes();
+                    row.put("minutes",minutes);
                     return row;
                 }, userId);
 
@@ -268,6 +381,16 @@ public class AiService {
         out.put("today", today.toString());
         out.put("horizonEnd", horizonEnd.toString());
         out.put("capacity75", scaleDecimal(capacity));
+        out.put("pendingCount",pending.size());
+        out.put("items",pending.stream().map(t -> Map.of("id",t.get("id"),"title",t.get("title"),
+                "date",t.get("plannedDate").toString(),"minutes",t.get("minutes"),"urgent",t.get("urgent"))).toList());
+        out.put("days",today.datesUntil(horizonEnd.plusDays(1)).map(day -> {
+            var tasks = grouped.getOrDefault(day,List.of());
+            return Map.of("date",day.toString(),"count",tasks.size(),
+                    "urgent",tasks.stream().filter(t->Boolean.TRUE.equals(t.get("urgent"))).count(),
+                    "minutes",tasks.stream().mapToLong(t->(long)t.get("minutes")).sum(),
+                    "score",predictedScore(loadByDate.getOrDefault(day,BigDecimal.ZERO),capacity));
+        }).toList());
         out.put("highLoadDays", highDays.stream().map(LocalDate::toString).toList());
         out.put("suggestions", suggestions);
         return out;
@@ -638,6 +761,7 @@ public class AiService {
             CallResult callResult = callWithCandidates(instruction + "\n" + safeInput, activeApiKeyCandidates(), true, false);
             String raw = callResult.content();
             Map<String, Object> result = formatResult(featureType, safeInput, raw);
+            result.put("model",callResult.model());
             jdbc.update("insert into ai_usage_log (user_id,feature_type,input_text,output_text,status,model_name,"
                             + "input_tokens,output_tokens,estimated_cost,key_id,switch_count,team_id,latency_ms) values (?,?,?,?,'success',?,?,?,?,?,?,?,?)",
                     userId, featureType, recordUsage ? limit(maskSensitive(safeInput), MAX_LOG_LENGTH) : null,
@@ -666,6 +790,7 @@ public class AiService {
             String body = objectMapper.writeValueAsString(Map.of("model", model, "messages", List.of(Map.of("role", "system", "content", "You are a helpful scheduling assistant. Follow the requested JSON schema exactly. All user-facing text in the JSON response must be written in Chinese."), Map.of("role", "user", "content", prompt)), "temperature", 0.2));
             long deadline = System.nanoTime() + totalTimeout.toNanos();
             int attempts = 0;
+            String failure = "AI service is unavailable";
             for (KeyCandidate candidate : candidates) {
                 Duration remaining = remainingDuration(deadline);
                 if (remaining == null) break;
@@ -702,6 +827,11 @@ public class AiService {
                 }
                 int status = response.statusCode();
                 if (isRetryableStatus(status)) {
+                    failure = switch (status) {
+                        case 401,403 -> "AI authentication failed";
+                        case 402,429 -> "AI provider rate limited";
+                        default -> "AI service is unavailable";
+                    };
                     recordKeyCall(candidate, false, attempts > 1, requireEnabled);
                     recordKeyTest(candidate, false, "HTTP " + status, recordTestStatus);
                     continue;
@@ -735,7 +865,7 @@ public class AiService {
                         tokenCount(responseBody.path("usage").path("prompt_tokens")),
                         tokenCount(responseBody.path("usage").path("completion_tokens")));
             }
-            throw new BusinessException(503, "AI service is unavailable");
+            throw new BusinessException(503, failure);
         } catch (BusinessException ex) {
             throw ex;
         } catch (Exception ex) {
@@ -764,6 +894,26 @@ public class AiService {
             List<Map<String, Object>> tasks = tasksFrom(parsed);
             if (tasks.isEmpty()) for (String line : raw.split("\\R")) if (!line.trim().isBlank()) tasks.add(Map.of("title", line.replaceFirst("^[\\s•*\\-\\d.]+", "").trim(), "description", ""));
             result.put("tasks", tasks);
+        } else if ("assistant_intent".equals(featureType)) {
+            if (parsed instanceof Map<?, ?> intent) result.put("intent", intent);
+        } else if (Set.of("assistant_today","assistant_remaining","assistant_overdue","assistant_review","schedule_fortnight","cat_companion").contains(featureType)) {
+            if (!(parsed instanceof Map<?,?> map) || !(map.get("suggestion") instanceof String suggestion) || suggestion.isBlank())
+                throw invalidAnalysis();
+            result.put("suggestion",limit(suggestion.trim(),1000));
+            if ("schedule_fortnight".equals(featureType)) {
+                String focus = stringValue(map.get("focusDate"));
+                if (!(parseJson(input) instanceof Map<?,?> facts) || !(facts.get("days") instanceof List<?> days)
+                        || days.stream().noneMatch(d -> d instanceof Map<?,?> day && focus.equals(day.get("date"))
+                        && number(day.get("count"),0)>0)) throw invalidAnalysis();
+                result.put("focusDate",focus);
+            } else if (!"assistant_review".equals(featureType) && !"cat_companion".equals(featureType)) {
+                if (!(parseJson(input) instanceof Map<?,?> facts)) throw invalidAnalysis();
+                int n = (int)number(facts.get("count"),0);
+                var order = references(map.get("order"),n);
+                if (order.size()!=n) throw invalidAnalysis();
+                result.put("order",order);
+                result.put("defer",map.get("defer")==null ? List.of() : references(map.get("defer"),n));
+            }
         } else if ("daily_plan".equals(featureType)) {
             String suggestion = parsed instanceof Map<?, ?> map ? stringValue(map.get("suggestion")) : "";
             result.put("suggestion", blank(suggestion) ? raw : suggestion);
@@ -774,10 +924,27 @@ public class AiService {
         return result;
     }
 
+    private static BusinessException invalidAnalysis() {
+        return new BusinessException(503,"AI service returned an invalid response");
+    }
+
+    private static List<Integer> references(Object raw,int n) {
+        if (!(raw instanceof List<?> list)) throw invalidAnalysis();
+        var refs = new LinkedHashSet<Integer>();
+        for (Object item : list) {
+            if (!(item instanceof Integer i) || i<1 || i>n || !refs.add(i)) throw invalidAnalysis();
+        }
+        return List.copyOf(refs);
+    }
+
     private String dailyContext(long userId) {
-        List<Map<String, Object>> schedules = jdbc.query("select title,description,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime from schedule where user_id=? and deleted_at is null and status='pending' order by coalesce(deadline_time,start_time,created_at) asc limit 20", (rs, i) -> Map.of("title", rs.getString("title"), "description", nullToEmpty(rs.getString("description")), "timeType", rs.getString("timeType"), "startTime", String.valueOf(rs.getTimestamp("startTime")), "endTime", String.valueOf(rs.getTimestamp("endTime")), "deadlineTime", String.valueOf(rs.getTimestamp("deadlineTime"))), userId);
+        List<Map<String, Object>> schedules = jdbc.query("select title,description,recovery_type recoveryType,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime from schedule where user_id=? and deleted_at is null and status='pending' order by coalesce(deadline_time,start_time,created_at) asc limit 20", (rs, i) -> Map.of("recovery",rs.getString("recoveryType")!=null,"title", rs.getString("title"), "description", nullToEmpty(rs.getString("description")), "timeType", rs.getString("timeType"), "startTime", String.valueOf(rs.getTimestamp("startTime")), "endTime", String.valueOf(rs.getTimestamp("endTime")), "deadlineTime", String.valueOf(rs.getTimestamp("deadlineTime"))), userId);
         List<Map<String, Object>> tasks = jdbc.query("select t.title,t.description,t.start_time startTime,t.deadline_time deadlineTime from team_task t join team_task_assignee a on a.task_id=t.id where a.user_id=? and a.is_active=true and a.status in ('pending','accepted') and t.approval_status='approved' and t.deleted_at is null and t.status in ('active','unassigned') order by coalesce(t.deadline_time,t.start_time,t.created_at) asc limit 20", (rs, i) -> Map.of("title", rs.getString("title"), "description", nullToEmpty(rs.getString("description")), "startTime", String.valueOf(rs.getTimestamp("startTime")), "deadlineTime", String.valueOf(rs.getTimestamp("deadlineTime"))), userId);
-        try { return limit(objectMapper.writeValueAsString(Map.of("schedules", schedules, "teamTasks", tasks)), MAX_INPUT_LENGTH); }
+        Map<String,Object> context = new java.util.LinkedHashMap<>();
+        context.putAll(fatigueService.planningSignals(userId));
+        context.put("schedules",schedules);
+        context.put("teamTasks",tasks);
+        try { return limit(objectMapper.writeValueAsString(context), MAX_INPUT_LENGTH); }
         catch (Exception ex) { return ""; }
     }
 
@@ -1006,7 +1173,7 @@ public class AiService {
         if (source instanceof List<?> list) for (Object item : list) { if (item instanceof Map<?, ?> map) { Map<String, Object> task = new LinkedHashMap<>(); task.put("title", stringValue(map.get("title"))); task.put("description", stringValue(map.get("description"))); task.put("deadlineTime", stringValue(map.get("deadlineTime"))); if (!blank(String.valueOf(task.get("title")))) tasks.add(task); } else if (!blank(String.valueOf(item))) tasks.add(Map.of("title", String.valueOf(item), "description", "", "deadlineTime", "")); }
         return tasks;
     }
-    private ZoneId userZone(long userId) { try { return ZoneId.of(String.valueOf(userService.userView(userId).getOrDefault("timezone", "Asia/Shanghai"))); } catch (Exception ignored) { return ZoneId.of("Asia/Shanghai"); } }
+    ZoneId userZone(long userId) { try { return ZoneId.of(String.valueOf(userService.userView(userId).getOrDefault("timezone", "Asia/Shanghai"))); } catch (Exception ignored) { return ZoneId.of("Asia/Shanghai"); } }
     private static String maskSensitive(String value) { if (value == null) return null; String masked = PHONE_PATTERN.matcher(value).replaceAll("$1****$2"); return EMAIL_PATTERN.matcher(masked).replaceAll("$1***@$2"); }
     private void requireText(String text) { if (blank(text)) throw new BusinessException(400, "text is required"); }
     private String validateConfig(String provider, String modelName, String apiBaseUrl) {

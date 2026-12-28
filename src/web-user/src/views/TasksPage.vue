@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TeamTaskTimeFields from '../components/TeamTaskTimeFields.vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
@@ -173,6 +174,7 @@ async function confirmAiBreakdown() {
   for (const task of selected) {
     store.taskForm.title = task.title
     store.taskForm.description = task.description
+    store.taskForm.timeType = 'deadline_task'
     store.taskForm.deadlineTime = task.deadlineTime
     store.taskForm.assigneeUserIds = [...task.assigneeUserIds]
     if (await store.createTask()) created++
@@ -390,8 +392,8 @@ const contextItems = computed(() => {
     { label: '取消任务', action: 'cancel', disabled: !canCancelTask(task) },
     { label: '恢复任务', action: 'restore', disabled: !canRestoreTask(task) || task.status !== 'cancelled' },
     { separator: true as any, label: '' },
-    { label: '修改截止时间', action: 'edit-deadline', disabled: !canManageTask(task) },
-    { label: '移除截止时间', action: 'remove-deadline', disabled: !canManageTask(task) },
+    ...(!task.timeType || task.timeType === 'deadline_task' ? [{ label: '修改截止时间', action: 'edit-deadline', disabled: !canManageTask(task) }] : []),
+    ...(!task.timeType ? [{ label: '移除截止时间', action: 'remove-deadline', disabled: !canManageTask(task) }] : []),
     { label: '移动到分组', action: 'move-group', disabled: !canManageTask(task) || task.status === 'completed' },
     { separator: true as any, label: '' },
     { label: '删除任务', action: 'delete', disabled: !canManageTask(task) || !canDeleteTeamTask(task) }
@@ -439,8 +441,7 @@ const contextItems = computed(() => {
           <span v-if="aiBreakdownResult" class="ai-hint">{{ aiBreakdownResult }}</span>
         </div>
         <div class="task-time-grid">
-          <label><span>开始</span><input v-model="store.taskForm.startTime" type="datetime-local" aria-label="开始时间" /></label>
-          <label><span>截止</span><input v-model="store.taskForm.deadlineTime" type="datetime-local" aria-label="截止时间" /></label>
+          <TeamTaskTimeFields v-model:time-type="store.taskForm.timeType" v-model:start-time="store.taskForm.startTime" v-model:deadline-time="store.taskForm.deadlineTime" />
           <label><span>提醒</span><input v-model="store.taskForm.remindAt" type="datetime-local" aria-label="提醒时间" /></label>
         </div>
         <div class="assignee-picker">

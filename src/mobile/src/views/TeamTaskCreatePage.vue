@@ -4,6 +4,9 @@ import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useToast } from '@/stores/toast'
 import StateBlock from '@/components/StateBlock.vue'
+import TeamTaskTimeFields from '@web/components/TeamTaskTimeFields.vue'
+import { teamTaskTimes, validateTeamTaskTime } from '@/utils/teamTaskTime'
+import type { TimeType } from '@web/types'
 import type { MyTask, PageResult, TaskGroup, Team, TeamMember, UserProfile } from '@web/types'
 import { setDisplayTimezone, toApiTimePayload, toDatetimeLocalInTimezone } from '@web/utils/helpers'
 
@@ -18,12 +21,16 @@ const timezone = ref('')
 const teams = ref<Team[]>([])
 const groups = ref<TaskGroup[]>([])
 const members = ref<TeamMember[]>([])
+const teamLoading = ref(false)
+const teamError = ref('')
+let teamLoadVersion = 0
 
 const form = ref({
   teamId: '',
   groupId: '',
   title: '',
   description: '',
+  timeType: 'deadline_task' as TimeType,
   startTime: '',
   deadlineTime: '',
   remindAt: '',
@@ -33,22 +40,30 @@ const form = ref({
 const activeMembers = computed(() => members.value.filter(m => m.status === 'active'))
 
 async function loadTeamScoped() {
+  const version = ++teamLoadVersion
   const teamId = form.value.teamId
+  teamLoading.value = true
+  teamError.value = ''
+  breakdownOpen.value = false
+  breakdownTasks.value = []
   groups.value = []
   members.value = []
   form.value.groupId = ''
   form.value.assigneeUserIds = []
-  if (!teamId) return
   try {
+    if (!teamId) return
     const [groupRes, memberRes] = await Promise.all([
       auth.authedRequest<{ list: TaskGroup[] }>(`/teams/${teamId}/task-groups`),
       auth.authedRequest<{ list: TeamMember[] }>(`/teams/${teamId}/members`),
     ])
+    if (version !== teamLoadVersion) return
     groups.value = groupRes.list
     members.value = memberRes.list
     if (groupRes.list.length) form.value.groupId = String(groupRes.list[0].id)
   } catch (e: any) {
-    toast.error(e?.message || '团队信息加载失败')
+    if (version === teamLoadVersion) teamError.value = e?.message || '团队信息加载失败'
+  } finally {
+    if (version === teamLoadVersion) teamLoading.value = false
   }
 }
 
@@ -96,15 +111,21 @@ const breakdownTasks = ref<BreakdownDraftTask[]>([])
 const breakdownCreating = ref(false)
 
 async function aiBreakdown() {
+  if (teamLoading.value || teamError.value || !form.value.teamId || !form.value.groupId) {
+    toast.error('请先选择有效的团队和分组')
+    return
+  }
   const text = form.value.title.trim()
   if (!text) { toast.error('请先输入任务目标再使用 AI 拆解'); return }
   if (aiBreaking.value) return
+  const version = teamLoadVersion
   aiBreaking.value = true
   try {
     const result = await auth.authedRequest<{ tasks?: any[] }>('/ai/team-tasks/breakdown', {
       method: 'POST',
       body: JSON.stringify({ text, teamId: Number(form.value.teamId) || null }),
     })
+    if (version !== teamLoadVersion) return
     const tasks = result.tasks || []
     if (!tasks.length) { toast.error('AI 未能拆解出子任务，请手动创建'); return }
     // 草稿：默认全选、继承当前执行人，确认前可逐条编辑
@@ -128,28 +149,36 @@ async function createOneTask(payloadBase: Record<string, any>) {
 }
 
 async function confirmBreakdown() {
+  if (saving.value || breakdownCreating.value) return
+  if (teamLoading.value || teamError.value || !form.value.teamId || !form.value.groupId) {
+    toast.error('请先选择有效的团队和分组')
+    return
+  }
   const selected = breakdownTasks.value.filter(t => t.selected)
   if (!selected.length) { toast.error('请至少选择一条子任务'); return }
   if (selected.some(t => !t.title.trim() || !t.assigneeUserIds.length)) {
     toast.error('所选子任务需要标题和执行人')
     return
   }
-  if (breakdownCreating.value) return
+  for (const task of selected) {
+    const message = validateTeamTaskTime({ ...form.value, deadlineTime: task.deadlineTime })
+    if (message) { toast.error(`${task.title}：${message}`); return }
+  }
+  const payloads = selected.map(task => toApiTimePayload({
+    teamId: Number(form.value.teamId),
+    groupId: Number(form.value.groupId),
+    title: task.title.trim(),
+    description: task.description,
+    ...teamTaskTimes({ ...form.value, deadlineTime: task.deadlineTime }),
+    remindAt: form.value.remindAt,
+    assigneeUserIds: [...task.assigneeUserIds],
+  }, timezone.value))
   breakdownCreating.value = true
   let created = 0
   try {
-    for (const task of selected) {
-      const payload = toApiTimePayload({
-        teamId: Number(form.value.teamId),
-        groupId: Number(form.value.groupId),
-        title: task.title.trim(),
-        description: task.description,
-        startTime: form.value.startTime,
-        deadlineTime: task.deadlineTime,
-        remindAt: form.value.remindAt,
-        assigneeUserIds: task.assigneeUserIds,
-      }, timezone.value)
+    for (const [index, payload] of payloads.entries()) {
       await createOneTask(payload)
+      breakdownTasks.value = breakdownTasks.value.filter(draft => draft !== selected[index])
       created++
     }
     breakdownOpen.value = false
@@ -163,6 +192,10 @@ async function confirmBreakdown() {
 }
 
 async function submit() {
+  if (teamLoading.value || teamError.value) {
+    toast.error('请等待团队信息加载完成，失败时请重试')
+    return
+  }
   if (!form.value.teamId || !form.value.groupId || !form.value.title.trim()) {
     toast.error('请选择团队、分组并填写标题')
     return
@@ -171,6 +204,8 @@ async function submit() {
     toast.error('请选择执行人')
     return
   }
+  const timeError = validateTeamTaskTime(form.value)
+  if (timeError) { toast.error(timeError); return }
   if (saving.value) return
   saving.value = true
   try {
@@ -179,8 +214,7 @@ async function submit() {
       groupId: Number(form.value.groupId),
       title: form.value.title.trim(),
       description: form.value.description,
-      startTime: form.value.startTime,
-      deadlineTime: form.value.deadlineTime,
+      ...teamTaskTimes(form.value),
       remindAt: form.value.remindAt,
       assigneeUserIds: form.value.assigneeUserIds,
     }, timezone.value)
@@ -234,10 +268,16 @@ onMounted(async () => {
     <section v-else class="card form-card">
       <label class="field">
         <span>团队</span>
-        <select v-model="form.teamId" @change="loadTeamScoped">
+        <select v-model="form.teamId" :disabled="saving || breakdownCreating" @change="loadTeamScoped">
           <option v-for="t in teams" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
         </select>
       </label>
+
+      <p v-if="teamLoading" role="status">正在加载团队信息…</p>
+      <div v-if="teamError" role="alert">
+        <p>{{ teamError }}</p>
+        <button class="ghost-button small" type="button" @click="loadTeamScoped">重试</button>
+      </div>
 
       <label class="field">
         <span>任务分组</span>
@@ -252,7 +292,7 @@ onMounted(async () => {
       </label>
 
       <div class="ticket-actions">
-        <button class="ghost-button small" type="button" :disabled="aiBreaking" @click="aiBreakdown">
+        <button class="ghost-button small" type="button" :disabled="aiBreaking || breakdownCreating" @click="aiBreakdown">
           {{ aiBreaking ? 'AI 拆解中…' : 'AI 拆解为子任务' }}
         </button>
       </div>
@@ -282,20 +322,15 @@ onMounted(async () => {
         </div>
       </div>
 
-      <label class="field">
-        <span>截止时间（{{ timezone }}）</span>
-        <input v-model="form.deadlineTime" type="datetime-local" />
-      </label>
-      <label class="field">
-        <span>开始时间（可选）</span>
-        <input v-model="form.startTime" type="datetime-local" />
-      </label>
+      <div class="task-time-fields">
+        <TeamTaskTimeFields v-model:time-type="form.timeType" v-model:start-time="form.startTime" v-model:deadline-time="form.deadlineTime" />
+      </div>
       <label class="field">
         <span>提醒时间（可选）</span>
         <input v-model="form.remindAt" type="datetime-local" />
       </label>
 
-      <button class="primary-button" type="button" :disabled="saving" @click="submit">
+      <button class="primary-button" type="button" :disabled="saving || breakdownCreating || teamLoading || Boolean(teamError)" @click="submit">
         {{ saving ? '创建中…' : '创建任务' }}
       </button>
     </section>
@@ -321,8 +356,8 @@ onMounted(async () => {
             <span>描述</span>
             <textarea v-model="task.description" rows="2"></textarea>
           </label>
-          <label class="field">
-            <span>截止时间（{{ timezone }}）</span>
+          <label v-if="form.timeType !== 'point_event'" class="field">
+            <span>{{ form.timeType === 'duration_task' ? '结束' : '截止' }}时间（{{ timezone }}）</span>
             <input v-model="task.deadlineTime" type="datetime-local" />
           </label>
           <div class="field">
@@ -353,3 +388,14 @@ onMounted(async () => {
     </section>
   </div>
 </template>
+
+<style scoped>
+.task-time-fields {
+  display: grid;
+  gap: 12px;
+}
+.task-time-fields :deep(label) {
+  display: grid;
+  gap: 6px;
+}
+</style>

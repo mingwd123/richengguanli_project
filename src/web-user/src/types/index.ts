@@ -18,6 +18,11 @@ export type ScheduleLevel = 1 | 2 | 3 | 4 | 5
 export type ScheduleViewMode = 'time' | 'group' | 'urgency' | 'fatigue'
 
 export interface Schedule {
+  recoveryType?: string | null
+  sourceTeamTaskId?: number | null
+  sourceTeamTaskTitle?: string
+  teamScheduleBadge?: boolean
+  followTeamTime?: boolean
   id: number
   title: string
   description: string
@@ -159,6 +164,7 @@ export interface TeamTaskEvent {
 }
 
 export interface TeamTask {
+  personalSchedule?: { id: number }
   id: number
   title: string
   description: string
@@ -170,6 +176,7 @@ export interface TeamTask {
   creatorId: number
   creatorName: string
   canManage: boolean
+  timeType?: TimeType | null
   deadlineTime: string
   startTime: string
   endTime: string
@@ -203,6 +210,7 @@ export interface MyTask {
   groupName: string
   sortOrder: number
   creatorId: number
+  timeType?: TimeType | null
   deadlineTime: string
   startTime: string
   status: TeamTaskStatus
@@ -236,6 +244,7 @@ export interface NotificationPreference {
 
 /* ========== 通知 ========== */
 export type NotificationType =
+  | 'community'
   | 'schedule_reminder'
   | 'team_task_assigned'
   | 'team_task_status'
@@ -397,6 +406,7 @@ export interface UpdateEmailResponse {
 }
 
 export interface ScheduleForm {
+  recoveryType?: string | null
   title: string
   description: string
   groupId: string
@@ -429,6 +439,7 @@ export interface TaskForm {
   groupId: string
   title: string
   description: string
+  timeType: TimeType | ''
   deadlineTime: string
   startTime: string
   remindAt: string
@@ -516,6 +527,10 @@ export interface FatigueProfile {
 }
 
 export interface FatigueDailySummary {
+  recoveryCount?: number
+  recoveryMinutes?: number
+  reliefScore?: number
+  recoveryLoad?: number
   localDate: string
   timezone: string
   plannedLoad: number
@@ -616,6 +631,10 @@ export interface FatigueHistory {
 }
 
 export interface FatigueReportTrendItem {
+  recoveryCount?: number
+  recoveryMinutes?: number
+  reliefScore?: number
+  recoveryLoad?: number
   localDate: string
   plannedLoad: number
   completedLoad: number
@@ -627,6 +646,7 @@ export interface FatigueReportTrendItem {
 }
 
 export interface FatigueReportSummary {
+  completionHours?: number[]
   surveyScoreAvg: number | null
   predictedScoreAvg: number | null
   peakDay: string | null
@@ -700,6 +720,14 @@ export interface AiArrangeSuggestion {
 }
 
 export interface AiArrangeResult {
+  source?: 'empty' | 'ai' | 'rules'
+  model?: string
+  summary?: string
+  error?: string
+  focusDate?: string
+  pendingCount?: number
+  days?: Array<{date:string;count:number;minutes:number;urgent:number;score:number}>
+  items?: Array<{date:string;id:number;title:string;minutes:number;urgent:boolean}>
   disabled: boolean
   reason?: string
   today?: string

@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import RecoveryControl from '../components/RecoveryControl.vue'
 import { computed, reactive, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
 import FatiguePreviewInline from '../components/FatiguePreviewInline.vue'
+import ScheduleAttachments from '../components/ScheduleAttachments.vue'
 import ScheduleLevelControl from '../components/ScheduleLevelControl.vue'
 import ReminderShortcutPicker from '../components/ReminderShortcutPicker.vue'
 import RepeatRuleEditor from '../components/RepeatRuleEditor.vue'
@@ -21,7 +23,7 @@ const editing = ref(false)
 const editLevelTouched = ref(false)
 const editLevelSource = ref('user')
 const editScope = ref<'occurrence' | 'series'>('occurrence')
-const editForm = reactive({ title: '', description: '', groupId: '', groupName: '', timeType: 'point_event' as TimeType, startTime: '', endTime: '', deadlineTime: '', remindAt: '', urgencyLevel: 3, fatigueLevel: 3 as number | null, expectedMinutes: null as number | null, rrule: '', excludedDates: [] as string[], progressTrackingEnabled: false })
+const editForm = reactive({ recoveryType: null as string | null, title: '', description: '', groupId: '', groupName: '', timeType: 'point_event' as TimeType, startTime: '', endTime: '', deadlineTime: '', remindAt: '', urgencyLevel: 3, fatigueLevel: 3 as number | null, expectedMinutes: null as number | null, rrule: '', excludedDates: [] as string[], progressTrackingEnabled: false })
 const initialRemindAt = ref('')
 const editFatiguePreview = ref<FatiguePreview | null>(null)
 const openedFromHome = computed(() => route.query.from === 'home')
@@ -83,6 +85,7 @@ function fillEditForm(item: Schedule) {
   editForm.remindAt = toDatetimeLocal(item.pendingReminders?.[0]?.remindAt || '')
   editForm.urgencyLevel = item.urgencyLevel || 3
   editForm.fatigueLevel = item.fatigueLevel || 3
+  editForm.recoveryType = item.recoveryType ?? null
   editForm.expectedMinutes = item.expectedMinutes ?? null
   // 等级来源为推断/默认时，只要用户没动过等级控件，保存时继续按原来源提交（不把推断值变成用户标注）。
   editLevelTouched.value = false
@@ -171,6 +174,7 @@ watch([
   () => editForm.startTime,
   () => editForm.endTime,
   () => editForm.deadlineTime,
+  () => editForm.recoveryType,
   () => editForm.fatigueLevel,
 ], () => {
   clearTimeout(previewTimer)
@@ -234,6 +238,8 @@ onUnmounted(() => clearTimeout(previewTimer))
 
     <section v-else-if="schedule" class="form-card" style="margin-top:16px">
       <h2>{{ schedule.title }}</h2>
+      <RouterLink v-if="schedule.sourceTeamTaskId && schedule.sourceTeamTaskTitle"
+        :to="`/tasks/${schedule.sourceTeamTaskId}`">来自团队任务：{{ schedule.sourceTeamTaskTitle }}</RouterLink>
       <div style="display:grid;gap:16px;margin-top:20px">
         <div>
           <span class="muted">模块：</span>
@@ -247,7 +253,8 @@ onUnmounted(() => clearTimeout(previewTimer))
           <span class="muted">类型：</span>
           <span :class="['tag', schedule.timeType === 'point_event' ? 'blue' : schedule.timeType === 'duration_task' ? 'blue' : 'warning']">{{ timeTypeLabel(schedule.timeType) }}</span>
         </div>
-        <div class="schedule-detail-levels">
+        <span v-if="schedule.recoveryType" class="recovery-badge">恢复 · {{ schedule.fatigueLabel }} {{ schedule.expectedMinutes ? schedule.expectedMinutes+' 分钟' : '' }}</span>
+        <div v-else class="schedule-detail-levels">
           <span class="muted">紧急度：</span>
           <span class="tag warning">{{ schedule.urgencyLevel }} · {{ schedule.urgencyLabel }}</span>
           <span class="muted">预计疲劳：</span>
@@ -311,6 +318,7 @@ onUnmounted(() => clearTimeout(previewTimer))
         </div>
       </div>
 
+      <ScheduleAttachments :key="schedule.id" :schedule-id="schedule.id" />
       <ScheduleProgressPanel
         v-if="schedule.progressTrackingEnabled"
         class="detail-progress-panel"
@@ -349,13 +357,15 @@ onUnmounted(() => clearTimeout(previewTimer))
           <label>描述<textarea v-model="editForm.description" rows="3" placeholder="可选"></textarea></label>
           <label>模块<select v-model="editForm.groupId"><option v-for="group in store.taskGroups" :key="group.id" :value="group.id">{{ group.name }}</option></select></label>
           <label>类型<select v-model="editForm.timeType"><option value="point_event">安排事项</option><option value="deadline_task">待办任务</option><option value="duration_task">时间段任务</option></select></label>
-          <div class="level-form-grid">
+          <RecoveryControl :form="editForm" :request="store.request" :locked="isRecurring || !!schedule.sourceTeamTaskId || !!schedule.progressTrackingEnabled || schedule.status!=='pending'"/>
+          <label v-if="editForm.recoveryType">恢复时长（分钟）<input v-model.number="editForm.expectedMinutes" type="number" min="1" max="1440"/></label>
+          <div v-else class="level-form-grid">
             <ScheduleLevelControl v-model="editForm.urgencyLevel" label="紧急度" :labels="urgencyNames" />
             <ScheduleLevelControl
               :model-value="editForm.fatigueLevel"
               label="预计疲劳度"
               :labels="fatigueNames"
-              allow-unset
+              :allow-unset="!schedule.sourceTeamTaskId"
               :weights="store.fatigueProfile?.weights"
               @update:model-value="(value) => { editForm.fatigueLevel = value; editLevelTouched = true }"
             />
@@ -368,7 +378,7 @@ onUnmounted(() => clearTimeout(previewTimer))
             <label>结束时间<input v-model="editForm.endTime" type="datetime-local" /></label>
           </template>
           <RepeatRuleEditor v-if="editScope === 'series'" v-model:rrule="editForm.rrule" v-model:excluded-dates="editForm.excludedDates" />
-          <template v-if="editProgressToggleVisible">
+          <template v-if="!editForm.recoveryType && editProgressToggleVisible && !schedule.sourceTeamTaskId">
             <label class="progress-toggle">
               <input v-model="editForm.progressTrackingEnabled" type="checkbox" :disabled="editProgressBlockedByType" />
               每日进度
@@ -376,7 +386,7 @@ onUnmounted(() => clearTimeout(previewTimer))
             <small v-if="editProgressBlockedByType" class="muted">「安排事项」不支持每日进度；请先取消勾选并保存，再修改类型。</small>
             <small v-else class="muted">关闭每日进度前需要先把已有进度记录修正为 0。</small>
           </template>
-          <FatiguePreviewInline v-if="editFatiguePreview" :preview="editFatiguePreview" />
+          <FatiguePreviewInline v-if="editFatiguePreview && !editForm.recoveryType" :preview="editFatiguePreview" />
           <ReminderShortcutPicker v-model="editForm.remindAt" :base-time="reminderBaseTime" :base-label="reminderBaseLabel" :presets="reminderPresets" :timezone="userTimezone" @error="store.notify" />
           <small class="muted">保持原值不会替换提醒；清空后保存会取消未发送提醒。</small>
           <div class="form-actions"><button type="button" @click="editing = false">取消</button><button class="primary" :disabled="store.loading">保存修改</button></div>

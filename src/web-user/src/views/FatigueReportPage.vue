@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PlanningAssistant from '../components/PlanningAssistant.vue'
+import RecoveryPanel from '../components/RecoveryPanel.vue'
 import { computed, onMounted, ref } from 'vue'
 import { ArrowLeft, Activity, Check, Gauge, Layers, RotateCcw, TrendingUp, Users } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
@@ -98,7 +100,7 @@ onMounted(load)
         <div>
           <p class="eyebrow">{{ report.dateFrom }} ~ {{ report.dateTo }} · {{ report.timezone }}</p>
           <h2>疲劳回顾报告</h2>
-          <p class="hint">个人计划、个人完成与团队完成负荷分开统计；团队完成仅供展示，不参与模型与预测。</p>
+          <p class="hint">已加入个人日程的团队任务，完成负荷计入个人侧，不重复计入团队侧；未加入的团队完成负荷仅供展示，不参与个人模型与预测。</p>
         </div>
         <div class="report-head-actions">
           <div class="report-period-switch" role="tablist" aria-label="报告周期">
@@ -109,6 +111,8 @@ onMounted(load)
         </div>
       </header>
 
+      <PlanningAssistant report :request="store.request" @updated="store.loadAll().then(load)"/>
+      <RecoveryPanel :report="report" :request="store.request" @updated="load"/>
       <div class="report-summary-grid">
         <article class="report-summary-card">
           <span class="report-summary-icon planned"><Gauge :size="18" /></span>

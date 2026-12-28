@@ -1,3 +1,17 @@
+DROP TABLE IF EXISTS cat_activity;
+DROP TABLE IF EXISTS cat_companion;
+DROP TABLE IF EXISTS schedule_attachment;
+DROP TABLE IF EXISTS community_report_image;
+DROP TABLE IF EXISTS community_case;
+DROP TABLE IF EXISTS community_image;
+DROP TABLE IF EXISTS community_report;
+DROP TABLE IF EXISTS community_block;
+DROP TABLE IF EXISTS community_mute;
+DROP TABLE IF EXISTS community_import;
+DROP TABLE IF EXISTS community_comment;
+DROP TABLE IF EXISTS community_reaction;
+DROP TABLE IF EXISTS community_post;
+DROP TABLE IF EXISTS community_setting;
 DROP TABLE IF EXISTS admin_analytics_state;
 DROP TABLE IF EXISTS user_activity_daily;
 DROP TABLE IF EXISTS security_event;
@@ -151,6 +165,7 @@ CREATE TABLE task_group (
 );
 
 CREATE TABLE schedule (
+  recovery_type VARCHAR(24),
   id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
   user_id BIGINT NOT NULL,
   title VARCHAR(200) NOT NULL,
@@ -233,6 +248,7 @@ CREATE TABLE reminder (
 );
 
 CREATE TABLE team_task (
+  time_type VARCHAR(20),
   id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
   team_id BIGINT NOT NULL,
   creator_id BIGINT NOT NULL,
@@ -680,6 +696,17 @@ CREATE TABLE team_setting (
 
 INSERT INTO team_setting (id, enabled) VALUES (1, TRUE);
 
+ALTER TABLE schedule ADD COLUMN source_type VARCHAR(20) NOT NULL DEFAULT 'personal';
+ALTER TABLE schedule ADD COLUMN source_team_task_id BIGINT;
+ALTER TABLE schedule ADD COLUMN follow_team_time BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE schedule ADD COLUMN active_team_task_id BIGINT GENERATED ALWAYS AS (
+  CASE WHEN source_team_task_id IS NOT NULL AND deleted_at IS NULL AND status <> 'cancelled'
+       THEN source_team_task_id ELSE NULL END
+);
+CREATE UNIQUE INDEX uk_schedule_active_team_task ON schedule (user_id, active_team_task_id);
+CREATE INDEX idx_schedule_source_team_task ON schedule (source_team_task_id);
+ALTER TABLE team_task_assignee ADD COLUMN completed_fatigue_weight_snapshot DECIMAL(8,3);
+
 -- ==================== 推送设备登记（V34） ====================
 
 CREATE TABLE push_device (
@@ -697,3 +724,36 @@ CREATE TABLE push_device (
 );
 
 CREATE INDEX idx_push_device_user ON push_device (user_id, enabled);
+
+DROP TABLE IF EXISTS fatigue_recovery;
+CREATE TABLE fatigue_recovery (
+  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT NOT NULL,
+  local_date DATE NOT NULL,
+  recovery_type VARCHAR(24) NOT NULL,
+  minutes INT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  deleted_at TIMESTAMP NULL
+);
+
+CREATE TABLE cat_companion (
+  user_id BIGINT NOT NULL PRIMARY KEY,
+  nickname VARCHAR(48) NOT NULL DEFAULT '黛黛',
+  coat VARCHAR(12) NOT NULL DEFAULT 'ginger',
+  accessory VARCHAR(12) NOT NULL DEFAULT 'scarf',
+  visits INT NOT NULL DEFAULT 0,
+  last_visit DATE NULL
+);
+
+ALTER TABLE cat_companion ADD COLUMN personality VARCHAR(16) NOT NULL DEFAULT 'gentle';
+ALTER TABLE cat_companion ADD COLUMN room VARCHAR(12) NOT NULL DEFAULT 'classic';
+
+CREATE TABLE cat_activity (
+  user_id BIGINT NOT NULL,
+  kind VARCHAR(12) NOT NULL,
+  ended_at BIGINT NOT NULL,
+  local_date DATE NOT NULL,
+  minutes INT NOT NULL,
+  PRIMARY KEY (user_id, kind, ended_at)
+);
+CREATE INDEX idx_cat_activity_day ON cat_activity(user_id,local_date);

@@ -1,6 +1,6 @@
 # 日程提醒 App — API 接口设计文档
 
-> 基于 [日程提醒App计划文档.md](file:///d:/trae/dayliane/日程提醒App计划文档.md) 与 [数据库设计文档.md](file:///d:/trae/dayliane/design/数据库设计文档.md) 整理
+> 基于 [日程提醒App计划文档.md](../计划/已完成/日程提醒App计划文档.md) 与 [数据库设计文档.md](file:///d:/trae/dayliane/design/数据库设计文档.md) 整理
 > 最后更新：2026-07-23
 
 ---

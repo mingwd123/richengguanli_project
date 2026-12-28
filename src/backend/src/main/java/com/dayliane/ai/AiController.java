@@ -30,7 +30,7 @@ public class AiController {
     @PostMapping("/schedules/arrange")
     public ApiResponse<Map<String, Object>> arrangeSchedules(HttpServletRequest request, @RequestBody(required = false) Map<String, Object> req) {
         long userId = authService.requireUser(request.getHeader("Authorization"));
-        return ApiResponse.success(aiService.arrangeSchedules(userId, aiService.aiRecordEnabled(userId)));
+        return ApiResponse.success(aiService.analyzeFortnight(userId, aiService.aiRecordEnabled(userId)));
     }
 
     @PostMapping("/team-tasks/breakdown")

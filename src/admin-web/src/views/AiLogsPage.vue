@@ -13,7 +13,7 @@ const detailLog = ref(null)
 const detailLoading = ref(false)
 const showDetail = computed(() => Boolean(route.query.logId))
 const detailFields = computed(() => Object.entries(detailLog.value || {}).filter(([key]) => !['inputText', 'outputText', 'errorMessage'].includes(key)))
-const features = ['schedule_parse', 'team_task_breakdown', 'daily_plan', 'task_description_optimize']
+const features = ['schedule_parse', 'team_task_breakdown', 'daily_plan', 'task_description_optimize', 'schedule_fortnight', 'assistant_today', 'assistant_remaining', 'assistant_overdue', 'assistant_intent', 'assistant_review', 'cat_companion']
 let detailSequence = 0
 
 function search(page = 1, size = store.page.size) {

@@ -45,6 +45,28 @@ public class FatigueController {
         return ApiResponse.success(fatigueService.setInitialCapacity(userId(request), level == null ? "" : String.valueOf(level)));
     }
 
+    @GetMapping("/recovery/types")
+    public ApiResponse<Map<String,Object>> types(HttpServletRequest request) {
+        userId(request);
+        return ApiResponse.success(Recovery.dictionary());
+    }
+
+    @GetMapping("/recovery")
+    public ApiResponse<java.util.List<Recovery.Entry>> recovery(HttpServletRequest request,
+            @RequestParam(required=false) String dateFrom, @RequestParam(required=false) String dateTo) {
+        return ApiResponse.success(fatigueService.recoveries(userId(request),dateFrom,dateTo));
+    }
+
+    @PostMapping("/recovery")
+    public ApiResponse<Map<String,Object>> record(HttpServletRequest request,@RequestBody Map<String,Object> body) {
+        return ApiResponse.success(fatigueService.logRecovery(userId(request),body));
+    }
+
+    @DeleteMapping("/recovery/{id}")
+    public ApiResponse<Map<String,Object>> remove(HttpServletRequest request,@PathVariable long id) {
+        return ApiResponse.success(fatigueService.removeRecovery(userId(request),id));
+    }
+
     @GetMapping("/daily")
     public ApiResponse<Map<String, Object>> daily(HttpServletRequest request, @RequestParam(required = false) String date) {
         long userId = userId(request);

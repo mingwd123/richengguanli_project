@@ -8,7 +8,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 工单动作的进程内滑动窗口限流。
+ * 社区与工单动作的进程内分钟、日窗口限流。
  *
  * 项目当前为单实例部署（与 {@link com.dayliane.common.LoginRateLimiter} 同一前提），
  * 限流状态保存在进程内即可；若未来横向扩容，需要把这层换成集中存储实现。
@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class TicketRateLimiter {
 
     private record Attempt(long windowStartSecond, int minuteCount, int dayCount, long dayStartSecond) {
-        Attempt bumpMinute(long now, int limitPerMinute) {
+        Attempt bumpMinute(long now) {
             if (now - windowStartSecond >= 60) return new Attempt(now, 1, dayCount, dayStartSecond);
             return new Attempt(windowStartSecond, minuteCount + 1, dayCount, dayStartSecond);
         }
@@ -35,19 +35,16 @@ public class TicketRateLimiter {
     /** 校验并在通过后记账；任一窗口超限抛 429。 */
     public void checkAndRecord(long userId, String action, int limitPerMinute, int limitPerDay) {
         String key = userId + ":" + action;
-        long now = Instant.now().getEpochSecond();
-        Attempt current = attempts.get(key);
-        if (current != null) {
+        attempts.compute(key, (ignored, current) -> {
+            long now = Instant.now().getEpochSecond();
+            if (current == null) return new Attempt(now, 1, 1, now);
             boolean minuteBlocked = now - current.windowStartSecond() < 60 && current.minuteCount() >= limitPerMinute;
             boolean dayBlocked = now - current.dayStartSecond() < 86_400 && current.dayCount() >= limitPerDay;
             if (minuteBlocked || dayBlocked) {
                 throw new BusinessException(429, "too many requests, please retry later");
             }
-        }
-        Attempt next = current == null
-                ? new Attempt(now, 1, 1, now)
-                : current.bumpMinute(now, limitPerMinute).bumpDay(now, 86_400);
-        attempts.put(key, next);
+            return current.bumpMinute(now).bumpDay(now, 86_400);
+        });
     }
 
     /** 校验通过返回剩余可上传字节数（当日），超限抛 429；调用方自行把本次字节数记入。 */

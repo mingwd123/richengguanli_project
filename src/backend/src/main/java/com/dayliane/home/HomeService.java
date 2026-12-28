@@ -56,7 +56,7 @@ public class HomeService {
         Instant startInclusive = localToday.atStartOfDay(zone).toInstant();
         Instant endExclusive = localToday.plusDays(1).atStartOfDay(zone).toInstant();
         List<Map<String, Object>> todaySchedules = scheduleService.listSchedulesInRange(userId, "pending", startInclusive, endExclusive);
-        List<Map<String, Object>> todayTasks = teamTasksInRange(userId, startInclusive, endExclusive);
+        List<Map<String, Object>> todayTasks = withoutSameDayMirrors(teamTasksInRange(userId, startInclusive, endExclusive), todaySchedules, zone);
         return Map.of(
                 "date", localToday.toString(),
                 "timezone", zone.getId(),
@@ -79,7 +79,7 @@ public class HomeService {
         Instant startInclusive = tomorrow.atStartOfDay(zone).toInstant();
         Instant endInstant = endExclusive.atStartOfDay(zone).toInstant();
         List<Map<String, Object>> schedules = scheduleService.listSchedulesInRange(userId, "pending", startInclusive, endInstant);
-        List<Map<String, Object>> tasks = teamTasksInRange(userId, startInclusive, endInstant);
+        List<Map<String, Object>> tasks = withoutSameDayMirrors(teamTasksInRange(userId, startInclusive, endInstant), schedules, zone);
         List<Map<String, Object>> combined = new ArrayList<>();
         schedules.forEach(item -> combined.add(withSource(item, "schedule")));
         tasks.forEach(item -> combined.add(withSource(item, "team_task")));
@@ -92,6 +92,24 @@ public class HomeService {
                 "teamTasks", tasks,
                 "list", combined
         );
+    }
+
+    private static List<Map<String, Object>> withoutSameDayMirrors(List<Map<String, Object>> tasks,
+                                                                  List<Map<String, Object>> schedules, ZoneId zone) {
+        Map<Long, LocalDate> linkedDates = new LinkedHashMap<>();
+        for (Map<String, Object> schedule : schedules) {
+            if (schedule.get("sourceTeamTaskId") instanceof Number id) {
+                linkedDates.put(id.longValue(), localDay(primaryTime(schedule), zone));
+            }
+        }
+        return tasks.stream().filter(task -> {
+            LocalDate linked = linkedDates.get(((Number) task.get("id")).longValue());
+            return linked == null || !linked.equals(localDay(primaryTime(task), zone));
+        }).toList();
+    }
+
+    private static LocalDate localDay(String time, ZoneId zone) {
+        return time.isBlank() ? null : OffsetDateTime.parse(time).atZoneSameInstant(zone).toLocalDate();
     }
 
     private ZoneId userZone(long userId) {

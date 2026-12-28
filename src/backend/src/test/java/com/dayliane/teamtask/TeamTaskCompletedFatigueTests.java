@@ -4,6 +4,8 @@ import com.dayliane.admin.AdminService;
 import com.dayliane.auth.AuthService;
 import com.dayliane.common.BusinessException;
 import com.dayliane.fatigue.FatigueService;
+import com.dayliane.home.HomeService;
+import com.dayliane.schedule.ScheduleService;
 import com.dayliane.team.TeamService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,6 +42,8 @@ class TeamTaskCompletedFatigueTests {
     @Autowired FatigueService fatigueService;
     @Autowired TeamService teamService;
     @Autowired TeamTaskService teamTaskService;
+    @Autowired ScheduleService schedules;
+    @Autowired HomeService home;
     @Autowired AdminService adminService;
     @Autowired JdbcTemplate jdbc;
 
@@ -54,6 +58,155 @@ class TeamTaskCompletedFatigueTests {
                 "auth_revoked_access_token", "auth_refresh_token", "auth_email_otp", "user")) {
             jdbc.update("delete from " + ("user".equals(table) ? "`user`" : table));
         }
+    }
+
+    @Test
+    void mirrorMovesOriginalCompletionSnapshotBetweenLoadBuckets() {
+        long owner = register("15110000071", "Owner");
+        long member = register("15110000072", "Member");
+        long teamId = id(teamService.createTeam(owner, "Mirror Team"));
+        teamService.joinTeam(member, text(teamService.teamDetail(teamId, owner), "inviteCode"));
+        long taskId = acceptedTask(teamId, owner, member, "Mirror");
+        Map<String, Object> payload = Map.of("teamTaskId", taskId, "title", "Mirror", "groupName", "Team",
+                "deadlineTime", Instant.now().plus(Duration.ofDays(2)).toString(), "urgencyLevel", 3, "fatigueLevel", 2);
+        long scheduleId = id(schedules.createSchedule(member, payload));
+        assertBusinessCode(409, () -> schedules.createSchedule(member, payload));
+        teamTaskService.completeTeamTask(taskId, member, Map.of("fatigueLevel", 5));
+        Map<String, Object> original = schedules.requireSchedule(scheduleId, member);
+        assertThat(original).containsEntry("status", "completed").containsEntry("completedFatigueLevel", 5);
+        BigDecimal weight = decimal(original.get("completedFatigueWeight"));
+        LocalDate day = LocalDate.now(USER_ZONE);
+        assertThat(decimal(fatigueService.daily(member, day), "teamCompletedLoad")).isEqualByComparingTo("0");
+        assertThat(decimal(fatigueService.daily(member, day), "completedLoad")).isEqualByComparingTo(weight);
+
+        jdbc.update("update user_fatigue_profile set level_5_weight=19 where user_id=?", member);
+        schedules.setScheduleStatus(scheduleId, member, "pending");
+        assertThat(decimal(fatigueService.daily(member, day), "teamCompletedLoad")).isEqualByComparingTo(weight);
+        schedules.setScheduleStatus(scheduleId, member, "completed");
+        assertThat(schedules.requireSchedule(scheduleId, member)).containsAllEntriesOf(Map.of(
+                "completedAt", original.get("completedAt"), "completedFatigueLevel", 5, "completedFatigueWeight", weight));
+        assertThat(decimal(fatigueService.daily(member, day), "teamCompletedLoad")).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void personalCompletionUpdatesTeamAndOldCancelledMirrorCannotBeRestored() {
+        long owner = register("15110000073", "Owner");
+        long member = register("15110000074", "Member");
+        long teamId = id(teamService.createTeam(owner, "Mirror Team"));
+        teamService.joinTeam(member, text(teamService.teamDetail(teamId, owner), "inviteCode"));
+        long taskId = acceptedTask(teamId, owner, member, "Mirror");
+        Map<String, Object> payload = Map.of("teamTaskId", taskId, "title", "Mirror",
+                "deadlineTime", Instant.now().toString(), "urgencyLevel", 3, "fatigueLevel", 4);
+        long old = id(schedules.createSchedule(member, payload));
+        schedules.setScheduleStatus(old, member, "cancelled");
+        long scheduleId = id(schedules.createSchedule(member, payload));
+        assertBusinessCode(409, () -> schedules.setScheduleStatus(old, member, "pending"));
+        schedules.setScheduleStatus(scheduleId, member, "completed");
+        assertThat(schedules.setScheduleStatus(scheduleId, member, "completed")).containsEntry("status", "completed");
+        assertThat(teamTaskService.teamTaskDetail(taskId, member))
+                .containsEntry("assignStatus", "completed").containsEntry("completedFatigueLevel", 4);
+        assertThat(schedules.requireSchedule(scheduleId, member)).containsEntry("status", "completed");
+    }
+
+    @Test
+    void teamRescheduleFollowsOnlyUnmodifiedPendingMirror() {
+        long owner = register("15110000075", "Owner");
+        long member = register("15110000076", "Member");
+        long teamId = id(teamService.createTeam(owner, "Mirror Team"));
+        teamService.joinTeam(member, text(teamService.teamDetail(teamId, owner), "inviteCode"));
+        long taskId = acceptedTask(teamId, owner, member, "Mirror");
+        String first = "2027-01-08T09:00:01Z";
+        String second = "2027-01-09T09:00:01Z";
+        String custom = "2027-01-07T09:00:01Z";
+        teamTaskService.updateTeamTaskTime(taskId, owner, Map.of("deadlineTime", first));
+        long schedule = id(schedules.createSchedule(member, Map.of("teamTaskId", taskId, "title", "Mirror",
+                "deadlineTime", first, "followTeamTime", true, "urgencyLevel", 3, "fatigueLevel", 3)));
+        teamTaskService.updateTeamTaskTime(taskId, owner, Map.of("deadlineTime", second));
+        assertThat(schedules.requireSchedule(schedule, member)).containsEntry("deadlineTime", second);
+        schedules.updateSchedule(schedule, member, Map.of("deadlineTime", custom));
+        teamTaskService.updateTeamTask(taskId, owner, Map.of("deadlineTime", first));
+        assertThat(schedules.requireSchedule(schedule, member))
+                .containsEntry("deadlineTime", custom).containsEntry("followTeamTime", false);
+        teamService.removeMember(teamId, member, owner);
+        assertThat(schedules.requireSchedule(schedule, member)).containsEntry("status", "cancelled");
+        assertBusinessCode(403, () -> schedules.setScheduleStatus(schedule, member, "pending"));
+    }
+
+    @Test
+    void typedTeamTaskValidatesBothBoundsAndSyncsItsPersonalSchedule() {
+        long owner = register("15110000091", "Owner");
+        long member = register("15110000092", "Member");
+        long teamId = id(teamService.createTeam(owner, "Typed Team"));
+        teamService.joinTeam(member, text(teamService.teamDetail(teamId, owner), "inviteCode"));
+        String start = "2027-01-08T09:00:01Z";
+        String end = "2027-01-09T09:00:01Z";
+        String later = "2027-01-10T09:00:01Z";
+        long taskId = id(teamTaskService.createTeamTask(owner, Map.of("teamId", teamId, "title", "Interval",
+                "assigneeUserIds", List.of(member), "timeType", "duration_task", "startTime", start, "deadlineTime", end)));
+        teamTaskService.teamTaskAssigneeTransition(taskId, member, "accepted", List.of("pending"));
+        assertThat(teamTaskService.teamTaskDetail(taskId, member)).containsEntry("timeType", "duration_task");
+        assertBusinessCode(400, () -> teamTaskService.updateTeamTaskTime(taskId, owner, Map.of("deadlineTime", start)));
+        assertBusinessCode(400, () -> teamTaskService.updateTeamTask(taskId, owner, Map.of("timeType", "point_event")));
+        assertBusinessCode(409, () -> schedules.createSchedule(member, Map.of("teamTaskId", taskId, "title", "Interval",
+                "timeType", "duration_task", "startTime", start, "endTime", later,
+                "followTeamTime", true, "urgencyLevel", 3, "fatigueLevel", 3)));
+        long schedule = id(schedules.createSchedule(member, Map.of("teamTaskId", taskId, "title", "Interval",
+                "timeType", "duration_task", "startTime", start, "endTime", end,
+                "followTeamTime", true, "urgencyLevel", 3, "fatigueLevel", 3)));
+        teamTaskService.updateTeamTaskTime(taskId, owner, Map.of("deadlineTime", later));
+        assertThat(schedules.requireSchedule(schedule, member)).containsEntry("endTime", later).containsEntry("followTeamTime", true);
+        teamTaskService.updateTeamTask(taskId, owner, Map.of("timeType", "point_event", "deadlineTime", ""));
+        assertThat(schedules.requireSchedule(schedule, member)).containsEntry("timeType", "point_event")
+                .containsEntry("startTime", start).containsEntry("endTime", "");
+        teamTaskService.updateTeamTask(taskId, owner, Map.of("timeType", "deadline_task", "startTime", "", "deadlineTime", end));
+        assertThat(schedules.requireSchedule(schedule, member)).containsEntry("timeType", "deadline_task")
+                .containsEntry("startTime", "").containsEntry("deadlineTime", end);
+    }
+
+    @Test
+    void concurrentJoinAndCompletionCannotLeaveAnOrphanPendingMirror() throws Exception {
+        long owner = register("15110000077", "Owner");
+        long member = register("15110000078", "Member");
+        long teamId = id(teamService.createTeam(owner, "Mirror Team"));
+        teamService.joinTeam(member, text(teamService.teamDetail(teamId, owner), "inviteCode"));
+        long taskId = acceptedTask(teamId, owner, member, "Mirror");
+        var next = new java.util.concurrent.atomic.AtomicInteger();
+        runConcurrently(() -> {
+            if (next.getAndIncrement() == 0) {
+                try {
+                    return schedules.createSchedule(member, Map.of("teamTaskId", taskId, "title", "Mirror",
+                            "deadlineTime", Instant.now().toString(), "urgencyLevel", 3, "fatigueLevel", 3));
+                } catch (BusinessException ex) {
+                    assertThat(ex.getCode()).isEqualTo(409);
+                    return Map.of();
+                }
+            }
+            return teamTaskService.completeTeamTask(taskId, member, Map.of("fatigueLevel", 3));
+        });
+        assertThat(count("select count(*) from schedule where source_team_task_id=? and status='pending'", taskId)).isZero();
+        assertThat(decimal(fatigueService.daily(member, LocalDate.now(USER_ZONE)), "totalCompletedLoad"))
+                .isEqualByComparingTo(fatigueService.currentWeight(member, 3));
+    }
+
+    @Test
+    void homeAndIcalHideOnlySameDayTeamEntry() {
+        long owner = register("15110000079", "Owner");
+        long member = register("15110000080", "Member");
+        long teamId = id(teamService.createTeam(owner, "Mirror Team"));
+        teamService.joinTeam(member, text(teamService.teamDetail(teamId, owner), "inviteCode"));
+        long taskId = acceptedTask(teamId, owner, member, "Mirror");
+        String due = "2027-01-08T09:00:01Z";
+        teamTaskService.updateTeamTaskTime(taskId, owner, Map.of("deadlineTime", due));
+        long mirror = id(schedules.createSchedule(member, Map.of("teamTaskId", taskId, "title", "Mirror",
+                "deadlineTime", due, "urgencyLevel", 3, "fatigueLevel", 3)));
+        String token = String.valueOf(schedules.subscribeToken(member).get("token"));
+        assertThat((List<?>) home.today(member, Instant.parse(due)).get("teamTasks")).isEmpty();
+        assertThat(schedules.calendarIcs(token)).contains("UID:schedule-" + mirror + "@dayliane")
+                .doesNotContain("UID:team-task-" + taskId + "@dayliane");
+        schedules.updateSchedule(mirror, member, Map.of("deadlineTime", "2027-01-06T09:00:01Z"));
+        assertThat((List<?>) home.today(member, Instant.parse(due)).get("teamTasks")).hasSize(1);
+        assertThat(schedules.calendarIcs(token)).contains("UID:schedule-" + mirror + "@dayliane",
+                "UID:team-task-" + taskId + "@dayliane");
     }
 
     @Test

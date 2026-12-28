@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RecoveryControl from '@web/components/RecoveryControl.vue'
+import { useCatStore } from '@/stores/cat'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
@@ -10,10 +12,18 @@ import { setDisplayTimezone, toDatetimeLocalInTimezone, toSchedulePayload } from
 
 const route = useRoute()
 const router = useRouter()
+const cat = useCatStore()
 const auth = useAuthStore()
 const toast = useToast()
 
-const isEdit = computed(() => !!route.params.id)
+const props = defineProps<{ editorId?: string; selectedDate?: string }>()
+const emit = defineEmits<{ close: [saved: boolean] }>()
+const scheduleId = computed(() => props.editorId || route.params.id)
+const isEdit = computed(() => !!scheduleId.value && scheduleId.value !== 'new')
+function close(saved: boolean) {
+  if (props.editorId) emit('close', saved)
+  else router.back()
+}
 const loading = ref(true)
 const error = ref('')
 const saving = ref(false)
@@ -122,7 +132,7 @@ async function load() {
     }
 
     if (isEdit.value) {
-      const item = await auth.authedRequest<Schedule>(`/schedules/${route.params.id}`)
+      const item = await auth.authedRequest<Schedule>(`/schedules/${scheduleId.value}`)
       original.value = item
       form.value = {
         title: item.title,
@@ -136,6 +146,7 @@ async function load() {
         remindAt: item.remindAt ? toDatetimeLocalInTimezone(item.remindAt, profile.timezone) : '',
         urgencyLevel: item.urgencyLevel,
         fatigueLevel: item.fatigueLevel ?? null,
+        recoveryType: item.recoveryType,
         expectedMinutes: item.expectedMinutes ?? null,
         rrule: item.rrule || '',
         excludedDates: item.excludedDates ? [...item.excludedDates] : [],
@@ -144,6 +155,12 @@ async function load() {
       initialRemindAt.value = form.value.remindAt
     } else {
       form.value.groupId = String(groups.value[0].id)
+      if (props.selectedDate) {
+        const local = toDatetimeLocalInTimezone(new Date().toISOString(), profile.timezone)
+        const hour = props.selectedDate === local.slice(0,10) ? Math.min(23, Number(local.slice(11,13)) + 1) : 9
+        form.value.startTime = props.selectedDate + 'T' + String(hour).padStart(2,'0') + ':00'
+        form.value.deadlineTime = props.selectedDate + 'T18:00'
+      }
     }
   } catch (e: any) {
     error.value = e?.message || '加载失败'
@@ -158,6 +175,7 @@ function validate(): string {
   if (form.value.timeType === 'point_event' && !form.value.startTime) return '请选择开始时间'
   if (form.value.timeType === 'deadline_task' && !form.value.deadlineTime) return '请选择截止时间'
   if (form.value.timeType === 'duration_task' && (!form.value.startTime || !form.value.endTime)) return '请选择开始和结束时间'
+  if (form.value.timeType === 'duration_task' && form.value.endTime <= form.value.startTime) return '结束时间应晚于开始时间'
   if (form.value.fatigueLevel != null && !Number.isInteger(form.value.fatigueLevel)) return '疲劳等级必须是 1-5 的整数'
   return ''
 }
@@ -175,21 +193,22 @@ async function save() {
 
     if (!isEdit.value) {
       await auth.authedRequest('/schedules', { method: 'POST', body: JSON.stringify(payload) })
+      cat.note()
       toast.success('日程已创建')
     } else if (isRecurringInstance.value && editScope.value === 'single') {
       // “仅此一天”：剔除系列字段，后端会把原日期写入 EXDATE
       delete payload.rrule
       delete payload.excludedDates
-      await auth.authedRequest(`/schedules/${route.params.id}/occurrence`, { method: 'PUT', body: JSON.stringify(payload) })
+      await auth.authedRequest(`/schedules/${scheduleId.value}/occurrence`, { method: 'PUT', body: JSON.stringify(payload) })
       toast.success('已更新此实例')
     } else if (original.value?.seriesId && original.value?.rrule) {
       await auth.authedRequest(`/schedules/series/${original.value.seriesId}`, { method: 'PUT', body: JSON.stringify(payload) })
       toast.success('已更新整个系列')
     } else {
-      await auth.authedRequest(`/schedules/${route.params.id}`, { method: 'PUT', body: JSON.stringify(payload) })
+      await auth.authedRequest(`/schedules/${scheduleId.value}`, { method: 'PUT', body: JSON.stringify(payload) })
       toast.success('日程已更新')
     }
-    router.back()
+    close(true)
   } catch (e: any) {
     toast.error(e?.message || '保存失败')
   } finally {
@@ -201,16 +220,17 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page">
+  <div class="editor" :class="{panel:editorId}">
     <header class="page-header">
-      <button class="back-button" type="button" @click="$router.back()">‹ 返回</button>
+      <button class="back-button" type="button" :disabled="saving" @click="close(false)">取消</button>
       <h1>{{ isEdit ? '编辑日程' : '新建日程' }}</h1>
+      <button class="primary-button" type="button" :disabled="loading || !!error || saving || aiParsing" @click="save">{{ saving ? '保存中' : '保存' }}</button>
     </header>
 
     <StateBlock v-if="loading" kind="loading" />
     <StateBlock v-else-if="error" kind="error" :detail="error" @retry="load" />
 
-    <section v-else class="card form-card">
+    <section v-else class="form-card">
       <div v-if="isRecurringInstance" class="scope-banner">
         <p class="card-detail">这是一条重复日程的实例，请选择修改范围：</p>
         <div class="chip-row">
@@ -219,6 +239,7 @@ onMounted(load)
         </div>
       </div>
 
+      <section class="card form-card">
       <label class="field">
         <span>标题</span>
         <input v-model="form.title" type="text" maxlength="120" placeholder="要做什么？" />
@@ -230,7 +251,7 @@ onMounted(load)
         type="button"
         :disabled="aiParsing"
         @click="aiParse"
-      >{{ aiParsing ? 'AI 解析中…' : 'AI 解析标题（自动填充时间/分组）' }}</button>
+      >{{ aiParsing ? 'AI 解析中…' : '✧ 从标题识别时间和分组' }}</button>
 
       <label class="field">
         <span>模块分组</span>
@@ -239,6 +260,8 @@ onMounted(load)
         </select>
       </label>
 
+      </section>
+      <section class="card form-card">
       <div class="field">
         <span>时间类型</span>
         <div class="chip-row">
@@ -270,6 +293,11 @@ onMounted(load)
         <input v-model="form.remindAt" type="datetime-local" />
       </label>
 
+      </section>
+      <section class="card form-card">
+      <RecoveryControl :form="form" :request="auth.authedRequest"
+        :locked="!!isRecurringInstance || !!original?.sourceTeamTaskId || !!original?.progressTrackingEnabled || (!!original && original.status!=='pending')"/>
+      <template v-if="!form.recoveryType">
       <div class="field">
         <span>紧急程度</span>
         <div class="chip-row">
@@ -285,14 +313,14 @@ onMounted(load)
       </div>
 
       <div class="field">
-        <span>疲劳等级（未设置时按预计投入时长推断）</span>
+        <span>疲劳等级（自动时按预计时长推断）</span>
         <div class="chip-row">
           <button
             class="chip-button"
             :class="{ active: form.fatigueLevel == null }"
             type="button"
             @click="form.fatigueLevel = null"
-          >未设置</button>
+          >自动</button>
           <button
             v-for="level in levelOptions"
             :key="level"
@@ -304,8 +332,9 @@ onMounted(load)
         </div>
       </div>
 
+      </template>
       <label class="field">
-        <span>预计投入时长（分钟，可选）</span>
+        <span>{{ form.recoveryType ? '恢复时长' : '预计投入时长' }}（分钟，可选）</span>
         <input v-model.number="form.expectedMinutes" type="number" min="1" max="1440" placeholder="例如 60" />
       </label>
 
@@ -314,6 +343,8 @@ onMounted(load)
         <textarea v-model="form.description" rows="3"></textarea>
       </label>
 
+      </section>
+      <section v-if="!form.recoveryType && (editScope === 'series' || !isRecurringInstance || showProgressToggle)" class="card form-card">
       <RepeatRuleEditor
         v-if="editScope === 'series' || !isRecurringInstance"
         v-model:rrule="form.rrule"
@@ -325,9 +356,27 @@ onMounted(load)
         <input v-model="form.progressTrackingEnabled" type="checkbox" role="switch" />
       </label>
 
-      <button class="primary-button" type="button" :disabled="saving" @click="save">
-        {{ saving ? '保存中…' : '保存' }}
-      </button>
+      </section>
     </section>
   </div>
 </template>
+<style scoped>
+.editor {min-height:100%;max-width:650px;margin:auto;background:var(--surface);padding:var(--safe-top) 14px calc(28px + var(--safe-bottom))}
+.panel {padding-top:0}
+header {position:sticky;top:0;z-index:2;background:var(--surface);padding:14px 0;align-items:center}
+.panel header:before {content:"";width:38px;height:4px;border-radius:8px;background:var(--border);position:absolute;top:6px;left:calc(50% - 19px)}
+header h1 {font-size:18px}
+header button {min-width:64px;min-height:44px}
+.card {border-radius:20px;padding:16px}
+.field {min-width:0;gap:8px}
+.field>span {font-size:14px;font-weight:600;color:var(--text)}
+.field input,.field select,.field textarea {min-width:0;max-width:100%;background:var(--surface);min-height:46px}
+.field input[type=text] {font-size:18px;font-weight:600}
+.chip-row {flex-wrap:wrap;gap:5px}
+.chip-button {flex:1;min-width:44px;min-height:44px;padding:0 4px;border-radius:12px;white-space:nowrap}
+.chip-button.active {background:#137969;color:white}
+.ai-parse-button {color:var(--brand-strong);background:var(--mist);min-height:44px}
+:deep(.repeat-block) {min-width:0;border:0;padding:0}
+:deep(.repeat-block input),:deep(.repeat-block select) {min-width:0;max-width:100%}
+:deep(.exdate-row) {flex-wrap:wrap}
+</style>

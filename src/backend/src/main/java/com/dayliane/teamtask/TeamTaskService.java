@@ -4,6 +4,7 @@ import com.dayliane.common.BusinessException;
 import com.dayliane.common.PermissionService;
 import com.dayliane.fatigue.FatigueService;
 import com.dayliane.notification.NotificationService;
+import com.dayliane.schedule.ScheduleService;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -27,12 +28,14 @@ public class TeamTaskService {
     private final PermissionService permissionService;
     private final NotificationService notificationService;
     private final FatigueService fatigueService;
+    private final ScheduleService schedules;
 
-    public TeamTaskService(JdbcTemplate jdbc, PermissionService permissionService, NotificationService notificationService, FatigueService fatigueService) {
+    public TeamTaskService(JdbcTemplate jdbc, PermissionService permissionService, NotificationService notificationService, FatigueService fatigueService, ScheduleService schedules) {
         this.jdbc = jdbc;
         this.permissionService = permissionService;
         this.notificationService = notificationService;
         this.fatigueService = fatigueService;
+        this.schedules = schedules;
     }
 
     // ===== Public API Methods =====
@@ -54,12 +57,13 @@ public class TeamTaskService {
         for (Long assigneeId : normalizedAssigneeIds) permissionService.requireActiveMember(teamId, assigneeId);
         Timestamp startTime = parseEditableTime(req.get("startTime"), "startTime");
         Timestamp deadlineTime = parseEditableTime(req.get("deadlineTime"), "deadlineTime");
-        validateTimeRange(startTime, deadlineTime);
+        String timeType = teamTimeType(req, null);
+        validateTeamTime(timeType, startTime, deadlineTime);
         Map<String, Object> group = resolveTeamTaskGroup(teamId, req);
         int sortOrder = nextTeamTaskSortOrder(teamId, longValue(group.get("id")));
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbc.update(con -> {
-            PreparedStatement ps = con.prepareStatement("insert into team_task (team_id,creator_id,title,description,group_id,group_name,sort_order,start_time,deadline_time,status,approval_status,updated_by) values (?,?,?,?,?,?,?,?,?,?,?,?)", new String[]{"id"});
+            PreparedStatement ps = con.prepareStatement("insert into team_task (team_id,creator_id,title,description,group_id,group_name,sort_order,start_time,deadline_time,status,approval_status,updated_by,time_type) values (?,?,?,?,?,?,?,?,?,?,?,?,?)", new String[]{"id"});
             ps.setLong(1, teamId);
             ps.setLong(2, userId);
             ps.setString(3, title);
@@ -72,6 +76,7 @@ public class TeamTaskService {
             ps.setString(10, requiresApproval ? "pending_approval" : "active");
             ps.setString(11, requiresApproval ? "pending" : "approved");
             ps.setLong(12, userId);
+            ps.setString(13, timeType);
             return ps;
         }, keyHolder);
         long taskId = Objects.requireNonNull(keyHolder.getKey()).longValue();
@@ -184,6 +189,8 @@ public class TeamTaskService {
         task.put("pendingReminders", jdbc.query("select id,user_id userId,remind_at remindAt,status from reminder where target_type='team_task' and target_id=? and status='pending' order by remind_at,user_id", (rs, i) -> Map.of(
                 "id", rs.getLong("id"), "userId", rs.getLong("userId"), "remindAt", iso(rs.getTimestamp("remindAt")), "status", rs.getString("status")), taskId));
         Map<String, Object> mine = findMyAssignee(taskId, userId);
+        Map<String, Object> personalSchedule = schedules.teamScheduleSummary(taskId, userId);
+        if (personalSchedule != null) task.put("personalSchedule", personalSchedule);
         if (mine != null) {
             task.put("assigneeId", mine.get("id"));
             task.put("assignStatus", mine.get("status"));
@@ -269,6 +276,7 @@ public class TeamTaskService {
         if (List.of("rejected", "completed").contains(next)) {
             cancelActiveReminders(taskId, userId);
         }
+        if ("rejected".equals(next)) schedules.correctTeamMirrors(taskId, userId, false, false);
         if ("completed".equals(String.valueOf(requireTeamTask(taskId).get("status")))) {
             cancelActiveReminders(taskId, null);
         }
@@ -295,12 +303,14 @@ public class TeamTaskService {
             weight = fatigueService.currentWeight(userId, fatigueLevel);
         }
 
-        int updated = trackingEnabled
-                ? jdbc.update("update team_task_assignee set status='completed', completed_at=utc_timestamp(), completed_fatigue_level=?, completed_fatigue_weight=?, status_updated_by=?, status_updated_at=utc_timestamp() where id=? and status='accepted' and is_active=true", fatigueLevel, weight, userId, a.get("id"))
-                : jdbc.update("update team_task_assignee set status='completed', completed_at=utc_timestamp(), completed_fatigue_level=null, completed_fatigue_weight=null, status_updated_by=?, status_updated_at=utc_timestamp() where id=? and status='accepted' and is_active=true", userId, a.get("id"));
+        Long mirror = schedules.lockActiveTeamScheduleId(taskId, userId);
+        Timestamp completedAt = Timestamp.from(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
+        int updated = jdbc.update("update team_task_assignee set status='completed', completed_at=?, completed_fatigue_level=?, completed_fatigue_weight=?, completed_fatigue_weight_snapshot=?, status_updated_by=?, status_updated_at=utc_timestamp() where id=? and status='accepted' and is_active=true",
+                completedAt, fatigueLevel, mirror == null ? weight : null, mirror == null ? null : weight, userId, a.get("id"));
         if (updated == 0) throw new BusinessException(409, "assignee status has changed");
 
-        if (trackingEnabled) fatigueService.touchDataRevision(userId);
+        if (mirror != null) schedules.completeTeamMirror(mirror, userId, completedAt, fatigueLevel, weight);
+        else if (trackingEnabled) fatigueService.touchDataRevision(userId);
         recordEvent(taskId, userId, "completed", "完成了任务");
         recalculateTeamTaskStatus(taskId);
         notifyCreator(task, userId, "completed");
@@ -309,6 +319,31 @@ public class TeamTaskService {
             cancelActiveReminders(taskId, null);
         }
         return teamTaskDetail(taskId, userId);
+    }
+
+    public Map<String, Object> lockPersonalScheduleSource(long taskId, long userId, boolean requireAccepted) {
+        Map<String, Object> task = requireTeamTaskForUpdate(taskId);
+        permissionService.requireActiveMember(longValue(task.get("teamId")), userId);
+        if (!"approved".equals(task.get("approvalStatus"))) throw new BusinessException(400, "task assignment is not approved");
+        Map<String, Object> assignee = requireMyActiveAssigneeForUpdate(taskId, userId);
+        if (requireAccepted && (!"accepted".equals(assignee.get("status"))
+                || !List.of("active", "unassigned").contains(task.get("status")))) {
+            throw new BusinessException(409, "task is no longer available to schedule");
+        }
+        task.put("assignment", assignee);
+        return task;
+    }
+
+    private void syncLinkedScheduleTimes(Map<String, Object> task, String timeType, Timestamp start, Timestamp deadline) {
+        if (!List.of("active", "unassigned").contains(task.get("status"))
+                || (Objects.equals(timeType, task.get("timeType")) && Objects.equals(start, parseTime(Objects.toString(task.get("startTime"), "")))
+                && Objects.equals(deadline, parseTime(Objects.toString(task.get("deadlineTime"), ""))))) return;
+        long taskId = longValue(task.get("id"));
+        schedules.syncTeamMirrorTimes(taskId, timeType, start, deadline).forEach((userId, synced) ->
+                notificationService.createNotification(userId,
+                        synced ? "task_schedule_synced" : "task_schedule_time_changed", "团队任务时间已变更",
+                        task.get("title") + (synced ? "：个人日程已同步" : "：个人日程保留原时间"),
+                        "team_task", taskId, null));
     }
 
     private static Integer parseFatigueLevel(Map<String, Object> req) {
@@ -337,12 +372,14 @@ public class TeamTaskService {
         Timestamp deadlineTime = parseEditableTime(req.get("deadlineTime"), "deadlineTime");
         Timestamp nextStartTime = hasStartTime ? startTime : parseTime(String.valueOf(task.getOrDefault("startTime", "")));
         Timestamp nextDeadlineTime = hasDeadlineTime ? deadlineTime : parseTime(String.valueOf(task.getOrDefault("deadlineTime", "")));
-        validateTimeRange(nextStartTime, nextDeadlineTime);
+        String timeType = teamTimeType(req, (String) task.get("timeType"));
+        validateTeamTime(timeType, nextStartTime, nextDeadlineTime);
         Map<String, Object> group = req.containsKey("groupId") || req.containsKey("groupName") ? resolveTeamTaskGroup(longValue(task.get("teamId")), req) : null;
         Integer sortOrder = group == null ? null : nextTeamTaskSortOrder(longValue(task.get("teamId")), longValue(group.get("id")));
-        jdbc.update("update team_task set title=case when ? then ? else title end,description=case when ? then ? else description end,group_id=coalesce(?,group_id),group_name=coalesce(?,group_name),sort_order=coalesce(?,sort_order),start_time=case when ? then ? else start_time end,deadline_time=case when ? then ? else deadline_time end,time_updated_at=case when ? then utc_timestamp() else time_updated_at end,updated_by=? where id=? and deleted_at is null",
+        jdbc.update("update team_task set title=case when ? then ? else title end,description=case when ? then ? else description end,group_id=coalesce(?,group_id),group_name=coalesce(?,group_name),sort_order=coalesce(?,sort_order),start_time=case when ? then ? else start_time end,deadline_time=case when ? then ? else deadline_time end,time_type=?,time_updated_at=case when ? then utc_timestamp() else time_updated_at end,updated_by=? where id=? and deleted_at is null",
                 hasTitle, title, hasDescription, description, group == null ? null : longValue(group.get("id")), group == null ? null : String.valueOf(group.get("name")), sortOrder,
-                hasStartTime, startTime, hasDeadlineTime, deadlineTime, hasStartTime || hasDeadlineTime, userId, taskId);
+                hasStartTime, startTime, hasDeadlineTime, deadlineTime, timeType, hasStartTime || hasDeadlineTime || req.containsKey("timeType"), userId, taskId);
+        syncLinkedScheduleTimes(task, timeType, nextStartTime, nextDeadlineTime);
         if (req.containsKey("remindAt") || req.containsKey("remindAts")) {
             cancelActiveReminders(taskId, null);
             replaceReminderPlan(taskId, req);
@@ -369,15 +406,17 @@ public class TeamTaskService {
     @Transactional
     public Map<String, Object> updateTeamTaskTime(long taskId, long userId, Map<String, Object> req) {
         requireTeamTaskManager(taskId, userId);
-        Map<String, Object> task = requireTeamTask(taskId);
+        Map<String, Object> task = requireTeamTaskForUpdate(taskId);
         boolean hasStartTime = req.containsKey("startTime");
         boolean hasDeadlineTime = req.containsKey("deadlineTime");
         if (!hasStartTime && !hasDeadlineTime) throw new BusinessException(400, "startTime or deadlineTime is required");
         Timestamp startTime = hasStartTime ? parseEditableTime(req.get("startTime"), "startTime") : parseTime(String.valueOf(task.getOrDefault("startTime", "")));
         Timestamp deadlineTime = hasDeadlineTime ? parseEditableTime(req.get("deadlineTime"), "deadlineTime") : parseTime(String.valueOf(task.getOrDefault("deadlineTime", "")));
-        validateTimeRange(startTime, deadlineTime);
+        String timeType = (String) task.get("timeType");
+        validateTeamTime(timeType, startTime, deadlineTime);
         jdbc.update("update team_task set start_time=case when ? then ? else start_time end,deadline_time=case when ? then ? else deadline_time end,time_updated_at=utc_timestamp(),updated_by=? where id=? and deleted_at is null",
                 hasStartTime, startTime, hasDeadlineTime, deadlineTime, userId, taskId);
+        syncLinkedScheduleTimes(task, timeType, startTime, deadlineTime);
         recordEvent(taskId, userId, "time_updated", "更新了任务时间");
         return teamTaskDetail(taskId, userId);
     }
@@ -389,6 +428,7 @@ public class TeamTaskService {
         int updated = jdbc.update("update team_task set deleted_at=utc_timestamp(), deleted_by=? where id=? and status<>'completed' and deleted_at is null", userId, taskId);
         if (updated == 0) throw new BusinessException(409, "task status has changed");
         cancelActiveReminders(taskId, null);
+        schedules.correctTeamMirrors(taskId, null, false, false);
         recordEvent(taskId, userId, "deleted", "删除了任务");
     }
 
@@ -403,6 +443,7 @@ public class TeamTaskService {
         if (updated == 0) throw new BusinessException(409, "task status has changed");
         recordEvent(taskId, userId, "cancelled", "取消了任务");
         pausePendingReminders(taskId);
+        schedules.correctTeamMirrors(taskId, null, false, false);
         if ("pending_approval".equals(currentStatus)) {
             notifyApprovalWithdrawal(task, userId);
         } else if ("approved".equals(task.get("approvalStatus"))) {
@@ -459,6 +500,7 @@ public class TeamTaskService {
             int deactivated = jdbc.update("update team_task_assignee set is_active=false where id=? and is_active=true", old.get("id"));
             if (deactivated == 0) throw new BusinessException(409, "original assignment has changed");
         }
+        schedules.correctTeamMirrors(taskId, originalUserId, false, false);
         Integer nextRound = jdbc.queryForObject("select coalesce(max(assign_round),0)+1 from team_task_assignee where task_id=?", Integer.class, taskId);
         try {
             jdbc.update("insert into team_task_assignee (task_id,user_id,assign_round,is_active,status,reassigned_from_user_id,assigned_by,assigned_at) values (?,?,?,true,'pending',?,?,utc_timestamp())",
@@ -498,6 +540,8 @@ public class TeamTaskService {
             updated = jdbc.update("update team_task_assignee set status=?, completed_at=null, completed_fatigue_level=null, completed_fatigue_weight=null, accepted_at=null, rejected_at=utc_timestamp(), status_updated_by=?, status_updated_at=utc_timestamp() where id=? and task_id=? and is_active=true", status, userId, assigneeId, taskId);
         }
         if (updated == 0) throw new BusinessException(409, "assignee not found or state has changed");
+        jdbc.update("update team_task_assignee set completed_fatigue_weight_snapshot=null where id=?", assigneeId);
+        schedules.correctTeamMirrors(taskId, correctedUserId, "accepted".equals(status), true);
         fatigueService.touchDataRevision(correctedUserId);
         recordEvent(taskId, userId, "status_corrected", "修正执行人状态为: " + status);
         recalculateTeamTaskStatus(taskId);
@@ -507,7 +551,7 @@ public class TeamTaskService {
 
     @Transactional
     public void deactivateMemberAssignments(long teamId, long targetUserId, long operatorId) {
-        List<Map<String, Object>> assignments = jdbc.query("select a.id,a.task_id taskId,a.status,t.team_id teamId,t.creator_id creatorId,t.title,t.approval_status approvalStatus from team_task_assignee a join team_task t on t.id=a.task_id where t.team_id=? and t.deleted_at is null and t.status<>'completed' and a.user_id=? and a.is_active=true and a.status<>'completed' order by a.task_id,a.id", (rs, i) -> Map.of(
+        List<Map<String, Object>> assignments = jdbc.query("select a.id,a.task_id taskId,a.status,t.team_id teamId,t.creator_id creatorId,t.title,t.approval_status approvalStatus from team_task_assignee a join team_task t on t.id=a.task_id where t.team_id=? and t.deleted_at is null and a.user_id=? and a.is_active=true order by a.task_id,a.id", (rs, i) -> Map.of(
                 "id", rs.getLong("id"), "taskId", rs.getLong("taskId"), "status", rs.getString("status"), "teamId", rs.getLong("teamId"), "creatorId", rs.getLong("creatorId"), "title", rs.getString("title"), "approvalStatus", rs.getString("approvalStatus")), teamId, targetUserId);
         for (Map<String, Object> assignment : assignments) {
             long taskId = longValue(assignment.get("taskId"));
@@ -518,16 +562,20 @@ public class TeamTaskService {
                 if (ex.getCode() == 404) continue;
                 throw ex;
             }
-            if ("completed".equals(task.get("status"))) continue;
             Map<String, Object> currentAssignment;
             try {
-                currentAssignment = jdbc.queryForObject("select status from team_task_assignee where id=? and task_id=? and is_active=true and status<>'completed' for update", (rs, i) -> Map.of("status", rs.getString("status")), assignment.get("id"), taskId);
+                currentAssignment = jdbc.queryForObject("select status from team_task_assignee where id=? and task_id=? and is_active=true for update", (rs, i) -> Map.of("status", rs.getString("status")), assignment.get("id"), taskId);
             } catch (EmptyResultDataAccessException ex) {
                 continue;
             }
             String currentStatus = String.valueOf(currentAssignment.get("status"));
+            if ("completed".equals(currentStatus) || "completed".equals(task.get("status"))) {
+                schedules.correctTeamMirrors(taskId, targetUserId, false, false);
+                continue;
+            }
             int updated = jdbc.update("update team_task_assignee set is_active=false where id=? and task_id=? and status=? and is_active=true", assignment.get("id"), taskId, currentStatus);
             if (updated == 0) continue;
+            schedules.correctTeamMirrors(taskId, targetUserId, false, false);
             boolean requiresReplacement = List.of("pending", "accepted").contains(currentStatus);
             if (requiresReplacement) jdbc.update("update team_task set unassigned_count=unassigned_count+1 where id=?", taskId);
             cancelActiveReminders(taskId, targetUserId);
@@ -722,7 +770,7 @@ public class TeamTaskService {
 
     private Map<String, Object> requireTeamTask(long taskId) {
         try {
-            return jdbc.queryForObject("select id,team_id teamId,creator_id creatorId,title,description,group_id groupId,group_name groupName,sort_order sortOrder,start_time startTime,deadline_time deadlineTime,status,approval_status approvalStatus,reviewed_by reviewedBy,reviewed_at reviewedAt,unassigned_count unassignedCount,created_at createdAt from team_task where id=? and deleted_at is null", teamTaskMapper(), taskId);
+            return jdbc.queryForObject("select id,team_id teamId,creator_id creatorId,title,description,group_id groupId,group_name groupName,sort_order sortOrder,time_type timeType,start_time startTime,deadline_time deadlineTime,status,approval_status approvalStatus,reviewed_by reviewedBy,reviewed_at reviewedAt,unassigned_count unassignedCount,created_at createdAt from team_task where id=? and deleted_at is null", teamTaskMapper(), taskId);
         } catch (EmptyResultDataAccessException ex) {
             throw new BusinessException(404, "team task not found");
         }
@@ -730,7 +778,7 @@ public class TeamTaskService {
 
     private Map<String, Object> requireTeamTaskForUpdate(long taskId) {
         try {
-            return jdbc.queryForObject("select id,team_id teamId,creator_id creatorId,title,description,group_id groupId,group_name groupName,sort_order sortOrder,start_time startTime,deadline_time deadlineTime,status,approval_status approvalStatus,reviewed_by reviewedBy,reviewed_at reviewedAt,unassigned_count unassignedCount,created_at createdAt from team_task where id=? and deleted_at is null for update", teamTaskMapper(), taskId);
+            return jdbc.queryForObject("select id,team_id teamId,creator_id creatorId,title,description,group_id groupId,group_name groupName,sort_order sortOrder,time_type timeType,start_time startTime,deadline_time deadlineTime,status,approval_status approvalStatus,reviewed_by reviewedBy,reviewed_at reviewedAt,unassigned_count unassignedCount,created_at createdAt from team_task where id=? and deleted_at is null for update", teamTaskMapper(), taskId);
         } catch (EmptyResultDataAccessException ex) {
             throw new BusinessException(404, "team task not found");
         }
@@ -747,6 +795,9 @@ public class TeamTaskService {
         task.put("remindAt", reminders.isEmpty() ? "" : iso(reminders.get(0)));
         Map<String, Object> mine = findMyAssignee(taskId, userId);
         if (mine != null) {
+            Map<String, Object> mirror = schedules.teamScheduleSummary(taskId, userId);
+            task.put("hasPersonalSchedule", mirror != null);
+            if (mirror != null) task.put("personalScheduleDate", mirror.get("localDate"));
             task.put("assigneeId", mine.get("id"));
             task.put("assignStatus", mine.get("status"));
             task.put("assignRound", mine.get("assignRound"));
@@ -855,6 +906,7 @@ public class TeamTaskService {
             m.put("groupId", rs.getObject("groupId"));
             m.put("groupName", rs.getString("groupName"));
             m.put("sortOrder", rs.getInt("sortOrder"));
+            m.put("timeType", rs.getString("timeType"));
             m.put("startTime", iso(rs.getTimestamp("startTime")));
             m.put("deadlineTime", iso(rs.getTimestamp("deadlineTime")));
             m.put("status", rs.getString("status"));
@@ -1199,6 +1251,25 @@ public class TeamTaskService {
     private static Timestamp parseRequiredTime(Object value, String field) { Timestamp parsed = parseTime(String.valueOf(value)); if (parsed == null) throw new BusinessException(400, field + " is invalid"); return parsed; }
 
     private static void validateTimeRange(Timestamp startTime, Timestamp deadlineTime) { if (startTime != null && deadlineTime != null && deadlineTime.before(startTime)) throw new BusinessException(400, "deadlineTime must not be before startTime"); }
+
+    private static String teamTimeType(Map<String, Object> req, String previous) {
+        Object type = req.get("timeType");
+        if (type == null) return previous;
+        if (List.of("point_event", "deadline_task", "duration_task").contains(type)) return (String) type;
+        throw new BusinessException(400, "无效的团队任务类型");
+    }
+
+    private static void validateTeamTime(String type, Timestamp start, Timestamp deadline) {
+        if (type == null) {
+            validateTimeRange(start, deadline);
+        } else if ("point_event".equals(type) && (start == null || deadline != null)) {
+            throw new BusinessException(400, "安排事项只需要发生时间");
+        } else if ("deadline_task".equals(type) && (deadline == null || start != null)) {
+            throw new BusinessException(400, "待办任务只需要截止时间");
+        } else if ("duration_task".equals(type) && (start == null || deadline == null || !deadline.after(start))) {
+            throw new BusinessException(400, "时间段任务的结束时间必须晚于开始时间");
+        }
+    }
 
     private static Timestamp parseTime(String value) {
         if (value == null || value.isBlank()) return null;

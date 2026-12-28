@@ -11,6 +11,7 @@ export default defineConfig({
     },
   },
   server: {
+    fs: { allow: [path.resolve(__dirname), path.resolve(__dirname, '../web-user/src/ui-foundations.css'),path.resolve(__dirname, '../web-user/image')] },
     port: 5174,
     host: true,
   },

@@ -543,7 +543,18 @@ input:focus, select:focus, textarea:focus {
 .account-create-form label > span { color: var(--admin-secondary); font-size: 11px; font-weight: 700; }
 .account-create-form label > small { position: absolute; bottom: 0; left: 0; color: var(--admin-muted); font-size: 10px; }
 .account-create-form input { width: 100%; }
-.user-account-create-form { grid-template-columns: minmax(210px, 1.25fr) minmax(190px, 1fr) minmax(160px, .85fr) minmax(140px, .75fr) minmax(160px, .8fr) auto; }
+.el-dialog.create-user-dialog { max-height: 92vh; max-height: 92dvh; overflow-y: auto; }
+.user-account-create-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 20px;
+  align-items: start;
+}
+.user-account-create-form label { padding: 0; grid-template-columns: minmax(0, 1fr); }
+.user-account-create-form label > span { font-size: 13px; }
+.user-account-create-form label > small { position: static; font-size: 12px; line-height: 1.45; }
+.user-account-create-form input { min-width: 0; box-sizing: border-box; }
+.user-account-create-form .create-timezone, .create-user-actions { grid-column: 1 / -1; }
+.create-user-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; padding-top: 16px; border-top: 1px solid var(--admin-border-soft); }
 .admin-account-create-form { grid-template-columns: minmax(220px, 1fr) minmax(240px, 1fr) auto; }
 .account-create-submit { min-width: 116px; margin-bottom: 18px; white-space: nowrap; }
 .hint, .muted { color: var(--admin-muted); }
@@ -883,10 +894,6 @@ code { background: var(--admin-surface-muted) !important; color: var(--admin-pri
   .quota-actions { align-items: stretch; flex-direction: column; }
 }
 
-@media (min-width: 681px) and (max-width: 1280px) {
-  .user-account-create-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .user-account-create-form .account-create-submit { width: 100%; }
-}
 .table-sort { min-height: 28px; padding: 0; border: 0; background: transparent; color: inherit; font-weight: inherit; box-shadow: none; }
 .table-sort:hover { color: var(--admin-primary, #0f766e); box-shadow: none; transform: none; }
 .dashboard-metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin: 18px 0 24px; }

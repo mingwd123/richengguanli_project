@@ -26,7 +26,7 @@ import {
   isValidPassword,
   normalizeEmail,
 } from '../utils/auth'
-import { toSchedulePayload, toApiTimePayload, normalizeTimelineItem, buildMonthDays, primaryTime, setDisplayTimezone } from '../utils/helpers'
+import { toSchedulePayload, toApiTimePayload, normalizeTimelineItem, buildMonthDays, dateKeyInTimezone, primaryTime, setDisplayTimezone } from '../utils/helpers'
 import { clearRememberedLogin, readRememberedLogin, saveRememberedLogin } from '../utils/rememberedLogin'
 import { buildTimelineStats, isTimelineItemOpen } from '../utils/timeline'
 
@@ -119,7 +119,7 @@ export const useAppStore = defineStore('app', () => {
   const scheduleForm = reactive<ScheduleForm>({ title: '', description: '', groupId: '', groupName: '', timeType: 'point_event', startTime: '', endTime: '', deadlineTime: '', remindAt: '', urgencyLevel: 3, fatigueLevel: 3, expectedMinutes: null, rrule: '', excludedDates: [], progressTrackingEnabled: false })
   const groupForm = reactive({ name: '' })
   const teamForm = reactive({ name: '' })
-  const taskForm = reactive<TaskForm>({ teamId: '', groupId: '', title: '', description: '', deadlineTime: '', startTime: '', remindAt: '', assigneeUserIds: [] })
+  const taskForm = reactive<TaskForm>({ teamId: '', groupId: '', title: '', description: '', timeType: 'deadline_task', deadlineTime: '', startTime: '', remindAt: '', assigneeUserIds: [] })
   const joinForm = reactive({ inviteCode: '' })
   const profileForm = reactive({ nickname: '', avatarUrl: '', timezone: '' })
   const passwordForm = reactive({ oldPassword: '', newPassword: '', confirmPassword: '' })
@@ -139,10 +139,24 @@ export const useAppStore = defineStore('app', () => {
   const timelineStats = computed(() => {
     return buildTimelineStats(timelineItems.value, { timezone: profile.value?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai' })
   })
-  const calendarItems = computed(() => [
-    ...calendarSchedules.value.map(item => ({ ...item, sourceType: 'schedule' })),
-    ...calendarTasks.value.filter(item => !['pending_approval', 'approval_rejected'].includes(item.status)).map(item => ({ ...item, sourceType: 'team_task' }))
-  ])
+  const calendarItems = computed(() => {
+    const timezone = profile.value?.timezone
+    const mirrorDates = new Map<number, string>()
+    for (const item of calendarSchedules.value) {
+      const time = item.timeType === 'duration_task' ? item.startTime : primaryTime(item)
+      if (item.sourceTeamTaskId && item.status !== 'cancelled' && time) {
+        mirrorDates.set(item.sourceTeamTaskId, dateKeyInTimezone(time, timezone))
+      }
+    }
+    return [
+      ...calendarSchedules.value.map(item => ({ ...item, sourceType: 'schedule' })),
+      ...calendarTasks.value.filter(item => {
+        if (['pending_approval', 'approval_rejected'].includes(item.status)) return false
+        const time = item.timeType === 'duration_task' ? item.startTime : item.deadlineTime || item.startTime
+        return !time || mirrorDates.get(item.id) !== dateKeyInTimezone(time, timezone)
+      }).map(item => ({ ...item, sourceType: 'team_task' }))
+    ]
+  })
   const monthDays = computed<CalendarDay[]>(() => buildMonthDays(calendarItems.value, profile.value?.timezone))
   const loggedIn = computed(() => !!token.value)
   const aiRecordEnabled = ref(localStorage.getItem(AI_RECORD_KEY) !== 'false')
@@ -873,7 +887,10 @@ export const useAppStore = defineStore('app', () => {
     try {
       const [personal, assigned] = await Promise.all([
         fetchAllPages<Schedule>('/schedules', { dateFrom, dateTo, sort: 'time_asc' }),
-        fetchAllPages<MyTask>('/team-tasks/my', { dateFrom, dateTo, sort: 'time_asc' })
+        fetchAllPages<MyTask>('/team-tasks/my', { dateFrom, dateTo, sort: 'time_asc' }).catch(error => {
+          if (error?.teamModuleDisabled) return []
+          throw error
+        })
       ])
       if (requestVersion !== calendarRequestVersion || requestSession !== sessionRevision) return
       calendarSchedules.value = personal
@@ -883,14 +900,23 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
-  async function createSchedule() {
+  async function createSchedule(files: File[] = []) {
     if (!scheduleForm.title.trim()) return notify('请输入标题')
     if (!scheduleForm.groupId) return notify('请先创建分组')
     try {
-      await request('/schedules', { method: 'POST', body: JSON.stringify(toSchedulePayload(scheduleForm, profile.value?.timezone)) })
-      Object.assign(scheduleForm, { title: '', description: '', timeType: 'point_event', startTime: '', endTime: '', deadlineTime: '', remindAt: '', urgencyLevel: 3, fatigueLevel: 3, expectedMinutes: null, rrule: '', excludedDates: [], progressTrackingEnabled: false })
+      const payload = JSON.stringify(toSchedulePayload(scheduleForm, profile.value?.timezone))
+      if (files.length) {
+        const data = new FormData()
+        data.append('schedule', new Blob([payload], {type:'application/json'}), 'schedule.json')
+        files.forEach(file => data.append('files',file))
+        await request('/schedules/with-attachments', {method:'POST', body:data})
+      } else {
+        await request('/schedules', {method:'POST', body:payload})
+      }
+      Object.assign(scheduleForm, { recoveryType: null, title: '', description: '', timeType: 'point_event', startTime: '', endTime: '', deadlineTime: '', remindAt: '', urgencyLevel: 3, fatigueLevel: 3, expectedMinutes: null, rrule: '', excludedDates: [], progressTrackingEnabled: false })
       if (taskGroups.value[0]) scheduleForm.groupId = String(taskGroups.value[0].id)
       await loadAll(); scheduleModalOpen.value = false; notify('日程已创建')
+      return true
     } catch (e: any) { notify(e.message) }
   }
 
@@ -1047,9 +1073,13 @@ export const useAppStore = defineStore('app', () => {
     if (!taskForm.teamId || !taskForm.groupId || !taskForm.title.trim()) { notify('请选择团队、分组并填写标题'); return false }
     if (!taskForm.assigneeUserIds.length) { notify('请选择执行人'); return false }
     try {
-      const created = await request<MyTask>('/team-tasks', { method: 'POST', body: JSON.stringify(toApiTimePayload({ ...taskForm, teamId: Number(taskForm.teamId), groupId: Number(taskForm.groupId) }, profile.value?.timezone)) })
+      const created = await request<MyTask>('/team-tasks', { method: 'POST', body: JSON.stringify(toApiTimePayload({
+        ...taskForm, teamId: Number(taskForm.teamId), groupId: Number(taskForm.groupId),
+        startTime: taskForm.timeType === 'deadline_task' ? '' : taskForm.startTime,
+        deadlineTime: taskForm.timeType === 'point_event' ? '' : taskForm.deadlineTime,
+      }, profile.value?.timezone)) })
       const teamId = taskForm.teamId
-      Object.assign(taskForm, { teamId, groupId: String(teamTaskGroups.value[Number(teamId)]?.[0]?.id || ''), title: '', description: '', deadlineTime: '', startTime: '', remindAt: '', assigneeUserIds: [] })
+      Object.assign(taskForm, { teamId, groupId: String(teamTaskGroups.value[Number(teamId)]?.[0]?.id || ''), title: '', description: '', timeType: 'deadline_task', deadlineTime: '', startTime: '', remindAt: '', assigneeUserIds: [] })
       await loadAll(); await Promise.all([loadTeamTaskGroups(teamId), loadTeamTasks(teamId)])
       notify(created.status === 'pending_approval' || created.approvalStatus === 'pending' ? '团队任务已提交管理员审批' : '团队任务已创建')
       return true
@@ -1138,7 +1168,7 @@ export const useAppStore = defineStore('app', () => {
   function showBrowserNotifications(items: Notification[]) {
     if (!notificationPreferences.value.browserEnabled || typeof Notification === 'undefined' || Notification.permission !== 'granted') return
     const shownIds = new Set(JSON.parse(localStorage.getItem(BROWSER_NOTICE_IDS_KEY) || '[]') as number[])
-    items.filter(item => !item.isRead && !shownIds.has(item.id)).forEach(item => {
+    items.filter(item => item.type !== 'community' && !item.isRead && !shownIds.has(item.id)).forEach(item => {
       const notice = new Notification(item.title, { body: item.content, tag: String(item.id) })
       notice.onclick = () => {
         window.focus()

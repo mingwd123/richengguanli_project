@@ -30,6 +30,7 @@ const routes = [
       { path: 'tasks/:id/assignees/:assigneeId/status', name: 'TeamTaskAssigneeStatus', component: () => import('../views/TeamTaskAssigneeStatusPage.vue'), props: true },
       { path: 'tasks/:id/assignees/:assigneeId/reassign', name: 'TeamTaskReassign', component: () => import('../views/TeamTaskReassignPage.vue'), props: true },
       { path: 'notifications', name: 'Notifications', component: () => import('../views/NotificationsPage.vue') },
+      { path: 'community', name: 'Community', component: () => import('../views/CommunityPage.vue') },
       { path: 'tickets', name: 'Tickets', component: () => import('../views/TicketsPage.vue') },
       { path: 'tickets/:id', name: 'TicketDetail', component: () => import('../views/TicketDetailPage.vue'), props: true },
       { path: 'fatigue/survey', name: 'FatigueSurvey', component: () => import('../views/FatigueSurveyPage.vue') },

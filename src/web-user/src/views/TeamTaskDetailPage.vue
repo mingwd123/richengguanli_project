@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
 import { useTeamsStore } from '../stores/teams'
 import { Sparkles } from 'lucide-vue-next'
 import ScheduleLevelControl from '../components/ScheduleLevelControl.vue'
-import { canCorrectTeamTaskAssignee, canDeleteTeamTask, formatTime, countdown, getDisplayTimezone, statusLabel, toDatetimeLocalInTimezone, urgency, zonedDateTimeToIso } from '../utils/helpers'
-import type { TeamTask, TeamTaskAssignee, TeamTaskReassignmentCandidate, TaskGroup } from '../types'
+import TeamTaskTimeFields from '../components/TeamTaskTimeFields.vue'
+import { canCorrectTeamTaskAssignee, canDeleteTeamTask, formatTime, countdown, getDisplayTimezone, statusLabel, timeTypeLabel, toDatetimeLocalInTimezone, urgency, zonedDateTimeToIso } from '../utils/helpers'
+import type { TeamTask, TeamTaskAssignee, TeamTaskReassignmentCandidate, TaskGroup, TimeType } from '../types'
 
 const eventTypeLabels: Record<string, string> = {
   created: '创建', assigned: '分配', accepted: '接受', rejected: '拒绝',
@@ -30,7 +31,7 @@ const optimizedDesc = ref('')
 const editOpen = ref(false)
 const reviewSaving = ref(false)
 const taskGroups = ref<TaskGroup[]>([])
-const editForm = reactive({ title: '', description: '', groupId: '', startTime: '', deadlineTime: '', remindAt: '' })
+const editForm = reactive({ title: '', description: '', groupId: '', timeType: '' as TimeType | '', startTime: '', deadlineTime: '', remindAt: '' })
 const initialRemindAt = ref('')
 const userTimezone = computed(() => store.profile?.timezone || getDisplayTimezone())
 const completingFatigueLevel = ref<number | null>(null)
@@ -39,6 +40,76 @@ const completeOpen = ref(false)
 const fatigueTrackingOn = computed(() => Boolean(store.fatigueProfile?.fatigueTrackingEnabled && store.fatigueProfile?.featureEnabled))
 const isActionable = computed(() => Boolean(task.value && ['active', 'unassigned'].includes(task.value.status)))
 const myAssignStatus = computed(() => task.value?.assignStatus || '')
+const scheduleOpen = ref(false)
+const scheduleSaving = ref(false)
+const schedulePreview = ref('')
+const scheduleForm = reactive({ time: '', endTime: '', sourceTime: '', sourceEnd: '', type: 'deadline_task' as TimeType, urgencyLevel: 3, fatigueLevel: 3, expectedMinutes: '' })
+
+function openSchedule() {
+  if (!task.value) return
+  const type = task.value.timeType || (!task.value.deadlineTime && task.value.startTime ? 'point_event' : 'deadline_task')
+  const sourceTime = (type === 'deadline_task' ? task.value.deadlineTime : task.value.startTime) || ''
+  const sourceEnd = type === 'duration_task' ? task.value.deadlineTime : ''
+  const originalTime = sourceTime ? toDatetimeLocal(sourceTime) : ''
+  Object.assign(scheduleForm, {
+    type, sourceTime, sourceEnd, endTime: toDatetimeLocal(sourceEnd),
+    time: originalTime || `${toDatetimeLocal(new Date().toISOString()).slice(0, 10)}T23:59`,
+    urgencyLevel: 3, fatigueLevel: 3, expectedMinutes: '',
+  })
+  scheduleOpen.value = true
+}
+
+function personalSchedulePayload() {
+  if (!task.value || !scheduleForm.time) return
+  const { type, sourceTime, sourceEnd } = scheduleForm
+  const sameStart = Boolean(sourceTime && scheduleForm.time === toDatetimeLocal(sourceTime))
+  const sameEnd = Boolean(sourceEnd && scheduleForm.endTime === toDatetimeLocal(sourceEnd))
+  const followTeamTime = sameStart && (type !== 'duration_task' || sameEnd)
+  const time = sameStart ? sourceTime : zonedDateTimeToIso(scheduleForm.time, userTimezone.value)
+  if (!time) return
+  const end = type === 'duration_task' ? (sameEnd ? sourceEnd : zonedDateTimeToIso(scheduleForm.endTime, userTimezone.value)) : null
+  if (type === 'duration_task' && (!end || Date.parse(end) <= Date.parse(time))) return
+  return {
+    teamTaskId: Number(task.value.id), title: task.value.title, description: task.value.description,
+    groupName: '团队', timeType: type,
+    startTime: type === 'deadline_task' ? null : time, endTime: end, deadlineTime: type === 'deadline_task' ? time : null,
+    followTeamTime, urgencyLevel: scheduleForm.urgencyLevel, fatigueLevel: scheduleForm.fatigueLevel,
+    expectedMinutes: scheduleForm.expectedMinutes === '' ? null : Number(scheduleForm.expectedMinutes),
+  }
+}
+
+watch([scheduleOpen, () => scheduleForm.time, () => scheduleForm.endTime, () => scheduleForm.fatigueLevel, () => scheduleForm.expectedMinutes], (_, __, onCleanup) => {
+  schedulePreview.value = ''
+  const payload = personalSchedulePayload()
+  if (!scheduleOpen.value || !payload || !fatigueTrackingOn.value) return
+  let current = true
+  const timer = setTimeout(async () => {
+    try {
+      const result = await store.previewFatigue({ ...payload, operation: 'create' })
+      if (current && result?.after) schedulePreview.value = `${scheduleForm.time.slice(0, 10)} · 预计负荷 ${result.after.plannedLoad} 点`
+    } catch { /* A failed preview does not prevent scheduling. */ }
+  }, 250)
+  onCleanup(() => { current = false; clearTimeout(timer) })
+})
+
+async function addPersonalSchedule() {
+  const payload = personalSchedulePayload()
+  if (scheduleSaving.value) return
+  if (!payload) { store.notify('请填写有效时间，结束时间必须晚于开始时间'); return }
+  scheduleSaving.value = true
+  try {
+    const created = await store.request<{ id: number }>('/schedules', { method: 'POST', body: JSON.stringify(payload) })
+    scheduleOpen.value = false
+    store.notify('已加入个人日程')
+    await router.push(`/schedules/${created.id}`)
+  } catch (error) {
+    store.notify(error instanceof Error ? error.message : '加入个人日程失败')
+    await loadDetail()
+    if (task.value?.personalSchedule) scheduleOpen.value = false
+  } finally {
+    scheduleSaving.value = false
+  }
+}
 
 async function handleMyAction(action: 'accept' | 'reject') {
   if (!task.value) return
@@ -137,6 +208,7 @@ async function startEdit() {
     title: task.value.title,
     description: task.value.description || '',
     groupId: String(task.value.groupId || ''),
+    timeType: task.value.timeType || '',
     startTime: toDatetimeLocal(task.value.startTime),
     deadlineTime: toDatetimeLocal(task.value.deadlineTime),
     remindAt: toDatetimeLocal(task.value.pendingReminders?.[0]?.remindAt || ''),
@@ -156,9 +228,12 @@ async function saveEdit() {
       title: editForm.title.trim(),
       description: editForm.description,
       groupId: Number(editForm.groupId),
-      startTime: zonedDateTimeToIso(editForm.startTime, timezone),
-      deadlineTime: zonedDateTimeToIso(editForm.deadlineTime, timezone),
     }
+    const start = editForm.timeType === 'deadline_task' ? '' : editForm.startTime
+    const deadline = editForm.timeType === 'point_event' ? '' : editForm.deadlineTime
+    if (editForm.timeType) payload.timeType = editForm.timeType
+    if (start !== toDatetimeLocal(task.value.startTime)) payload.startTime = zonedDateTimeToIso(start, timezone)
+    if (deadline !== toDatetimeLocal(task.value.deadlineTime)) payload.deadlineTime = zonedDateTimeToIso(deadline, timezone)
     if (editForm.remindAt !== initialRemindAt.value) payload.remindAt = zonedDateTimeToIso(editForm.remindAt, timezone)
     await store.request(`/team-tasks/${task.value.id}`, {
       method: 'PUT',
@@ -275,12 +350,13 @@ onMounted(loadDetail)
           <span class="muted">创建者：</span>
           <span>{{ task.creatorName }}</span>
         </div>
-        <div>
-          <span class="muted">开始时间：</span>
+        <div v-if="task.timeType"><span class="muted">类型：</span>{{ timeTypeLabel(task.timeType) }}</div>
+        <div v-if="task.startTime">
+          <span class="muted">{{ task.timeType === 'point_event' ? '发生时间' : '开始时间' }}：</span>
           <span>{{ formatTime(task.startTime) }}</span>
         </div>
-        <div>
-          <span class="muted">截止时间：</span>
+        <div v-if="task.deadlineTime">
+          <span class="muted">{{ task.timeType === 'duration_task' ? '结束时间' : '截止时间' }}：</span>
           <span>{{ formatTime(task.deadlineTime) }}</span>
           <span v-if="['active', 'unassigned'].includes(task.status)" :class="['tag', urgency(task.deadlineTime)]" style="margin-left:8px">{{ countdown(task.deadlineTime) }}</span>
         </div>
@@ -303,8 +379,10 @@ onMounted(loadDetail)
       <div v-if="isActionable && ['pending', 'accepted'].includes(myAssignStatus)" class="form-actions" style="margin-top:20px">
         <button v-if="myAssignStatus === 'pending'" class="primary" @click="handleMyAction('accept')">接受任务</button>
         <button v-if="myAssignStatus === 'accepted'" class="primary" @click="handleComplete">完成任务</button>
+        <button v-if="myAssignStatus === 'accepted' && !task.personalSchedule" @click="openSchedule">加入个人日程</button>
         <button @click="handleMyAction('reject')">拒绝</button>
       </div>
+      <RouterLink v-if="task.personalSchedule" :to="`/schedules/${task.personalSchedule.id}`">查看个人日程</RouterLink>
 
       <!-- 执行人状态卡片 -->
       <div style="margin-top:24px">
@@ -373,10 +451,30 @@ onMounted(loadDetail)
           <label>标题<input v-model="editForm.title" maxlength="200" /></label>
           <label>说明<textarea v-model="editForm.description" rows="5" placeholder="补充目标、交付物或注意事项"></textarea></label>
           <label>分组<select v-model="editForm.groupId"><option v-for="group in taskGroups" :key="group.id" :value="group.id">{{ group.name }}</option></select></label>
-          <label>开始时间<input v-model="editForm.startTime" type="datetime-local" /></label>
-          <label>截止时间<input v-model="editForm.deadlineTime" type="datetime-local" /></label>
+          <TeamTaskTimeFields v-model:time-type="editForm.timeType" v-model:start-time="editForm.startTime" v-model:deadline-time="editForm.deadlineTime" :allow-legacy="!task?.timeType" />
           <label>提醒时间<input v-model="editForm.remindAt" type="datetime-local" /><small class="muted">清空后保存会取消所有执行人的未发送提醒。</small></label>
           <div class="form-actions"><button type="button" @click="editOpen = false">取消</button><button class="primary">保存</button></div>
+        </form>
+      </section>
+    </div>
+
+    <div v-if="scheduleOpen" class="modal-backdrop" @click.self="!scheduleSaving && (scheduleOpen = false)">
+      <section class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="personal-schedule-title" style="max-width: 480px;">
+        <div class="modal-head">
+          <h2 id="personal-schedule-title">加入个人日程</h2>
+          <button class="modal-close" aria-label="关闭" :disabled="scheduleSaving" @click="scheduleOpen = false">✕</button>
+        </div>
+        <form @submit.prevent="addPersonalSchedule">
+          <label>{{ scheduleForm.type === 'duration_task' ? '开始时间' : '你打算什么时候做' }} <input v-model="scheduleForm.time" type="datetime-local" required /></label>
+          <label v-if="scheduleForm.type === 'duration_task'">结束时间 <input v-model="scheduleForm.endTime" type="datetime-local" required /></label>
+          <ScheduleLevelControl v-model="scheduleForm.urgencyLevel" label="紧急度" :labels="['不紧急', '较低', '一般', '较高', '紧急']" />
+          <ScheduleLevelControl v-model="scheduleForm.fatigueLevel" label="预计疲劳度" :labels="fatigueNames" :weights="store.fatigueProfile?.weights" />
+          <label>预计投入（分钟） <input v-model="scheduleForm.expectedMinutes" type="number" min="1" max="1440" /></label>
+          <p v-if="schedulePreview" class="muted" aria-live="polite">{{ schedulePreview }}</p>
+          <div class="form-actions">
+            <button type="button" :disabled="scheduleSaving" @click="scheduleOpen = false">取消</button>
+            <button type="submit" class="primary" :disabled="scheduleSaving">{{ scheduleSaving ? '加入中…' : '确认加入' }}</button>
+          </div>
         </form>
       </section>
     </div>

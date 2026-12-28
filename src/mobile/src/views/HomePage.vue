@@ -1,10 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import CatHouse from '@web/components/CatHouse.vue'
+import { catProfile, petCat, occasion } from '@web/utils/companion'
+import PlanningAssistant from '@web/components/PlanningAssistant.vue'
+import { computed, onMounted, onUnmounted, watch, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+import { useCatStore, type CatReaction } from '@/stores/cat'
+import DayCompanion from '@/components/DayCompanion.vue'
+import DaiCat from '@web/components/DaiCat.vue'
+import { todayMood, agenda } from '@/utils/today'
+import { useUnreadStore } from '@/stores/unread'
 import StateBlock from '@/components/StateBlock.vue'
-import type { TodayOverview, UpcomingOverview, UserProfile } from '@web/types'
-import { dateKeyInTimezone, formatTime, isOverdue, primaryTime, setDisplayTimezone } from '@web/utils/helpers'
+import type { FatigueSurveyToday, TodayOverview, UpcomingOverview, UserProfile } from '@web/types'
+import { dateKeyInTimezone, formatTime, primaryTime, setDisplayTimezone } from '@web/utils/helpers'
 
+const catName = computed(()=>catProfile.value.name)
 const auth = useAuthStore()
 const loading = ref(true)
 const error = ref('')
@@ -15,28 +24,85 @@ const aiPlan = ref('')
 const aiPlanLoading = ref(false)
 const aiPlanError = ref('')
 
+const cat = useCatStore()
+const reaction = ref<CatReaction>()
+let reactionTimer: number
+function react(action?: CatReaction) {
+  clearTimeout(reactionTimer)
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches && action !== 'pet') action = undefined
+  reaction.value = action
+  if (action) reactionTimer = window.setTimeout(() => { reaction.value = undefined }, action === 'pet' ? 1250 : 2100)
+}
+
+function recordPet() {
+  if (overview.value?.date && profile.value) void petCat(auth.authedRequest,overview.value.date).catch(()=>{})
+}
+const unread = useUnreadStore()
+const survey = ref<FatigueSurveyToday | null>(null)
+const partialError = ref(false)
+const now = ref(Date.now())
+const mood = computed(() => todayMood(overview.value, survey.value))
+const rows = computed(() => overview.value ? agenda(overview.value, now.value) : [])
+const next = computed(() => rows.value.find(row => row.active) || rows.value.find(row => !row.done && !row.late))
+const zone = computed(() => overview.value?.timezone || profile.value?.timezone)
+const clock = computed(() => new Intl.DateTimeFormat('zh-CN', {timeZone:zone.value, hour:'2-digit', minute:'2-digit', hour12:false}))
+const hour = computed(() => Number(clock.value.format(now.value).split(':')[0]))
+const scene = computed(() => hour.value < 6 || hour.value >= 18 ? 'night' : hour.value < 12 ? 'morning' : 'afternoon')
+const greeting = computed(() => hour.value < 6 ? '夜深了' : hour.value < 12 ? '早上好' : hour.value < 18 ? '下午好' : '晚上好')
+const date = computed(() => new Intl.DateTimeFormat('zh-CN', {timeZone:zone.value, month:'long', day:'numeric', weekday:'long'}).format(now.value))
+let version = 0
+let timer: number
 async function load() {
+  react()
+  const id = ++version
+  overview.value = survey.value = profile.value = upcoming.value = null
+  aiPlan.value = aiPlanError.value = error.value = ''
+  partialError.value = aiPlanLoading.value = false
   loading.value = true
-  error.value = ''
+  const failed = () => { if (id === version) partialError.value = true }
+  auth.authedRequest<UserProfile>('/user/profile').then(v => { if (id === version) profile.value = v }).catch(failed)
+  auth.authedRequest<UpcomingOverview>('/home/upcoming').then(v => { if (id === version) upcoming.value = v }).catch(failed)
   try {
-    const [data, me, next7] = await Promise.all([
-      auth.authedRequest<TodayOverview>('/home/today'),
-      auth.authedRequest<UserProfile>('/user/profile'),
-      auth.authedRequest<UpcomingOverview>('/home/upcoming'),
-    ])
+    const data = await auth.authedRequest<TodayOverview>('/home/today')
+    if (id !== version) return
     if (data.timezone) setDisplayTimezone(data.timezone)
+    data.date ||= dateKeyInTimezone(now.value, data.timezone)
     overview.value = data
-    profile.value = me
-    upcoming.value = next7
+    react(cat.consume(rows.value))
+    if (mood.value.enabled) {
+      auth.authedRequest<FatigueSurveyToday>('/fatigue/survey/today?date=' + data.date)
+        .then(v => { if (id === version) survey.value = v }).catch(failed)
+    }
   } catch (e: any) {
-    error.value = e?.message || '加载失败'
+    if (id === version) error.value = e?.message || '加载失败'
   } finally {
-    loading.value = false
+    if (id === version) loading.value = false
   }
 }
+function tick() {
+  if (document.hidden) return
+  now.value = Date.now()
+  if (overview.value && overview.value.date !== dateKeyInTimezone(now.value, zone.value)) load()
+}
+watch(() => auth.accessToken, token => {
+  if (token) load()
+  else { version++; overview.value = survey.value = profile.value = upcoming.value = null }
+})
+onMounted(() => {
+  load()
+  timer = window.setInterval(tick, 15000)
+  document.addEventListener('visibilitychange', tick)
+})
+onUnmounted(() => {
+  version++
+  clearTimeout(reactionTimer)
+  clearInterval(timer)
+  document.removeEventListener('visibilitychange', tick)
+})
 
 async function loadAiPlan() {
   if (aiPlanLoading.value) return
+  const id = version
   aiPlanLoading.value = true
   aiPlanError.value = ''
   try {
@@ -44,25 +110,13 @@ async function loadAiPlan() {
       method: 'POST',
       body: JSON.stringify({}),
     })
-    aiPlan.value = result.suggestion || result.rawText || ''
+    if (id === version) aiPlan.value = result.suggestion || result.rawText || ''
   } catch (e: any) {
-    aiPlanError.value = e?.message || 'AI 计划加载失败，请稍后重试'
+    if (id === version) aiPlanError.value = e?.message || 'AI 计划加载失败，请稍后重试'
   } finally {
-    aiPlanLoading.value = false
+    if (id === version) aiPlanLoading.value = false
   }
 }
-
-onMounted(load)
-
-const fatigue = computed(() => overview.value?.fatigue)
-const loadPercent = computed(() => {
-  const f = fatigue.value
-  if (!f || !f.plannedLoad) return 0
-  return Math.min(100, Math.round(((f.totalCompletedLoad ?? f.completedLoad) / f.plannedLoad) * 100))
-})
-const schedules = computed(() => overview.value?.personalSchedules ?? [])
-const teamTasks = computed(() => overview.value?.teamTasks ?? [])
-const hasAnyItem = computed(() => schedules.value.length > 0 || teamTasks.value.length > 0)
 
 type UpcomingItem = UpcomingOverview['list'][number]
 // 未来七天按本地日期分组；dateKey 与月历共用 dateKeyInTimezone 口径
@@ -80,28 +134,68 @@ const upcomingGroups = computed<Array<{ key: string; items: UpcomingItem[] }>>((
 })
 
 function timeOf(item: any) {
-  const value = primaryTime(item)
+  const value = item.startTime || primaryTime(item)
   return value ? formatTime(value) : '全天'
 }
 </script>
 
 <template>
-  <div class="page">
+  <div class="page today">
     <header class="page-header">
-      <div>
-        <h1>今天</h1>
-        <p class="page-subtitle">{{ overview?.date || '' }}</p>
+      <div class="hello">
+        <h1>{{ greeting }}{{ profile?.nickname ? '，' + profile.nickname : '' }}</h1>
+        <p class="page-subtitle">{{ date }}</p>
       </div>
-      <router-link v-if="overview && overview.unreadNotificationCount > 0" class="header-chip" to="/notifications">
-        {{ overview.unreadNotificationCount }} 条未读
+      <router-link class="bell" to="/notifications" aria-label="通知">
+        <svg viewBox="0 0 24 24" width="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20q2 2 4 0M12 2v1"/></svg>
+        <span v-if="unread.count" class="tab-badge">{{ unread.count > 99 ? '99+' : unread.count }}</span>
       </router-link>
     </header>
-
     <StateBlock v-if="loading" kind="loading" />
     <StateBlock v-else-if="error" kind="error" :detail="error" @retry="load" />
-
     <template v-else-if="overview">
-      <section class="card ai-plan-card">
+      <section class="mood" :class="[{warm:mood.pose >= 2},scene]">
+        <button class="cat" type="button" :aria-label="'摸摸'+catName" @click="react('pet'); recordPet()">
+          <DaiCat alive :festival="occasion(overview.date||'')" :pose="mood.pose" :reaction="reaction" />
+        </button>
+        <b>{{ !mood.enabled ? catName+'陪你' : mood.rated ? '今日自评' : '今日预计负载' }}</b>
+        <h2>{{ mood.label }}</h2>
+        <div v-if="mood.enabled" class="score">
+          <strong>{{ mood.score ?? '—' }}</strong> / 100
+          <span v-if="mood.score != null"><i :style="{width: mood.score + '%'}"/></span>
+        </div>
+        <small v-if="mood.rated && mood.prediction != null">预计负载 {{ mood.prediction }} / 100</small>
+        <p>{{ mood.tip }}</p>
+        <CatHouse v-if="profile" compact :uid="profile.id" :request="auth.authedRequest" :zone="zone||'Asia/Shanghai'" :pose="mood.pose"/>
+        <div class="actions">
+          <router-link v-if="mood.canRecord" :to="mood.rated ? '/fatigue?from=today&edit=1' : '/fatigue?from=today'">{{ mood.rated ? '修改感受' : '记录感受' }}</router-link>
+          <router-link v-if="mood.enabled" to="/fatigue?tab=report&from=today">查看详情 ›</router-link>
+          <router-link v-if="!mood.enabled || mood.pose === 4" to="/schedule">查看日程 ›</router-link>
+        </div>
+      </section>
+      <PlanningAssistant :request="auth.authedRequest" :tired="(mood.score??0)>=70" @updated="load"/>
+      <router-link class="next" :to="next?.to || '/schedules/new'">
+        <b>{{ next ? next.active ? '进行中' : '下一项' : '暂无安排' }}</b>
+        <span>{{ next ? (Number.isFinite(next.start) ? clock.format(next.start)+'　' : '') + next.title : '新建日程' }}</span>›
+      </router-link>
+      <DayCompanion v-if="profile && overview.date" :key="profile.id + '/' + overview.date"
+        :user="profile.id" :zone="zone || 'Asia/Shanghai'" :date="overview.date" :hour="hour"
+        :rows="rows" :mood="mood" :profile="survey?.profile"/>
+      <span v-if="overview?.fatigue?.recoveryCount" class="recovery-badge">恢复 {{ overview.fatigue.recoveryCount }} 次 · 估算缓解 {{ overview.fatigue.reliefScore }} 分</span>
+      <button v-if="partialError" class="ghost-button" @click="load">部分数据加载失败，点击重试</button>
+      <div class="heading">
+        <h2>今日安排</h2>
+        <span v-if="rows.length">{{ rows.filter(row => row.done).length }} / {{ rows.length }}</span>
+        <router-link to="/schedules/new">＋ 新建</router-link>
+      </div>
+      <div v-if="rows.length" class="timeline">
+        <router-link v-for="row in rows" :key="row.to" :to="row.to" :class="{team:row.team,finished:row.done}">
+          <time>{{ Number.isFinite(row.start) ? clock.format(row.start) : '全天' }}</time>
+          <div><strong>{{ row.title }}</strong><small :class="{late:row.late}">{{ row.source }} · {{ row.status }}</small></div>›
+        </router-link>
+      </div>
+      <p v-else class="empty">今天还没有安排，给自己留点自由时间吧。</p>
+      <details class="card ai-plan-card"><summary>今日 AI 文字建议</summary>
         <div class="card-title-row">
           <h2>今日 AI 计划</h2>
           <button
@@ -113,61 +207,12 @@ function timeOf(item: any) {
           >{{ aiPlanLoading ? '生成中…' : aiPlan ? '重新生成' : '生成计划' }}</button>
         </div>
         <p v-if="!profile?.aiRecordEnabled" class="card-detail">
-          AI 数据记录已关闭，AI 计划不可用；可在网页端「我的 → 个人资料」中开启。
+          AI 数据记录已关闭，AI 计划不可用；可在「我的」中开启。
         </p>
         <p v-else-if="aiPlanError" class="form-error">{{ aiPlanError }}</p>
         <p v-else-if="aiPlan" class="ai-plan-text">{{ aiPlan }}</p>
         <p v-else-if="!aiPlanLoading" class="card-detail">根据今天的日程与疲劳负载生成安排建议。</p>
-      </section>
-
-      <section v-if="fatigue && fatigue.featureEnabled !== false" class="card fatigue-card">
-        <div class="card-title-row">
-          <h2>疲劳负载</h2>
-          <span class="chip">{{ fatigue.level }}</span>
-        </div>
-        <div class="progress-track" role="progressbar" :aria-valuenow="loadPercent" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" :style="{ width: `${loadPercent}%` }" />
-        </div>
-        <p class="card-detail">
-          已完成负载 {{ fatigue.totalCompletedLoad ?? fatigue.completedLoad }} / 计划 {{ fatigue.plannedLoad }}
-          <template v-if="fatigue.limitScore"> · 预测 {{ fatigue.predictedScore }} / {{ fatigue.limitScore }}</template>
-        </p>
-        <p class="card-detail">待完成 {{ fatigue.pendingCount }} 项 · 已完成 {{ fatigue.completedCount }} 项</p>
-      </section>
-
-      <StateBlock v-if="!hasAnyItem" kind="empty" title="今天暂无安排" detail="去日程页新建第一条日程吧" />
-
-      <section v-if="schedules.length" class="card">
-        <h2>个人日程</h2>
-        <ul class="item-list">
-          <li v-for="item in schedules" :key="`s-${item.id}-${item.occurrenceDate || ''}`" class="item-row">
-            <span class="item-time">{{ timeOf(item) }}</span>
-            <span class="item-main">
-              <span class="item-title" :class="{ done: item.status === 'completed' }">{{ item.title }}</span>
-              <span class="item-meta">{{ item.groupName }}<template v-if="item.rrule"> · 重复</template></span>
-            </span>
-            <span class="status-pill" :class="{ overdue: isOverdue(item), done: item.status === 'completed' }">
-              {{ item.status === 'completed' ? '已完成' : isOverdue(item) ? '已逾期' : '待办' }}
-            </span>
-          </li>
-        </ul>
-      </section>
-
-      <section v-if="teamTasks.length" class="card">
-        <h2>团队任务</h2>
-        <ul class="item-list">
-          <li v-for="item in teamTasks" :key="`t-${item.id}`" class="item-row">
-            <span class="item-time">{{ timeOf(item) }}</span>
-            <span class="item-main">
-              <span class="item-title" :class="{ done: item.assignStatus === 'completed' }">{{ item.title }}</span>
-              <span class="item-meta">{{ item.teamName }}</span>
-            </span>
-            <span class="status-pill" :class="{ done: item.assignStatus === 'completed' }">
-              {{ item.assignStatus === 'completed' ? '已完成' : item.assignStatus === 'pending' ? '待接受' : '进行中' }}
-            </span>
-          </li>
-        </ul>
-      </section>
+      </details>
 
       <section v-if="upcomingGroups.length" class="card">
         <h2>未来七天</h2>
@@ -189,3 +234,60 @@ function timeOf(item: any) {
     </template>
   </div>
 </template>
+
+<style scoped>
+.today {max-width:720px;margin:auto;gap:12px;min-height:100%;background:linear-gradient(var(--mist),transparent 340px)}
+.today a {text-decoration:none;color:inherit}
+.hello,.next span,.timeline div {min-width:0}
+.hello h1,.next span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bell {position:relative;background:var(--card);width:44px;height:44px;border-radius:50%;display:grid;place-items:center;flex:none}
+.bell .tab-badge {top:0;right:-2px}
+.mood,.next,.timeline {border-radius:22px;box-shadow:0 5px 18px #19453609}
+.mood {position:relative;isolation:isolate;overflow:hidden;background:linear-gradient(110deg,#effcf3,#c2ebdf);color:#183f39;padding:18px 14px 10px 18px;font-size:14px;--accent:#167566}
+.warm {background:linear-gradient(105deg,#fffaf1,#ffdec4);color:#493a32;--accent:#a05622}
+.mood:before,.mood:after {content:"";position:absolute;inset:0;z-index:-2;background:radial-gradient(circle at 86% 20%,#ffcb79 0 15px,#fff4c643 16px 23px,transparent 24px)}
+.mood:after {background:linear-gradient(155deg,transparent 52%,#73af9f66),#85bfa92f;clip-path:polygon(0 89%,25% 75%,43% 80%,66% 57%,72% 60%,89% 37%,94% 40%,100% 32%,100% 100%,0 100%)}
+.mood.morning:before {background:radial-gradient(circle at 94% 39%,#ffc272 0 18px,#fff2c677 19px 28px,transparent 29px)}
+.mood.afternoon:before {background:radial-gradient(circle at 91% 14%,#ffbd58 0 14px,#fff8ba77 15px 21px,transparent 22px)}
+.today .mood.night {background:linear-gradient(115deg,#172d45,#32566d);color:#f2fbff;--accent:#a5f1e6}
+.today .night:before {inset:14px 6% auto auto;width:25px;height:25px;border-radius:50%;background:none;box-shadow:-7px 4px #ffeeb8}
+.night:after {background:#69999550}
+.night .cat:before {content:"";position:absolute;top:9%;left:15%;width:3px;height:3px;border-radius:50%;background:#ffedb2;box-shadow:27px -10px #fff,58px -3px #fff5be,92px -13px #fff,115px 54px #fff,4px 94px #fff}
+.night .cat svg {position:relative}
+.night .actions a:not(:first-child) {color:white}
+.cat {position:absolute;right:0;width:49%;top:47%;height:90%;transform:translateY(-50%);padding:0;border:0;background:none;cursor:pointer;touch-action:manipulation;border-radius:40%}
+.cat svg {display:block;width:100%;height:100%;pointer-events:none}
+.actions {position:relative;width:fit-content;max-width:100%}
+.mood p {pointer-events:none}
+.mood b,.score {color:var(--accent)}
+.mood h2 {margin:5px 0 1px;font-size:27px;letter-spacing:1px}
+.score {display:flex;align-items:baseline;gap:4px;font-size:12px}
+.score strong {font-size:21px}
+.score span {align-self:center;width:18%;height:6px;border-radius:10px;background:#76644320}
+.score i {display:block;height:100%;border-radius:inherit;background:var(--accent)}
+.mood p {width:51%;margin:7px 0;font-size:13px;line-height:1.55;min-height:40px;text-wrap:balance}
+.actions,.next,.heading,.timeline a {display:flex;align-items:center;gap:10px}
+.actions {gap:4px;flex-wrap:wrap}
+.actions a,.heading a {display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;font-size:13px;font-weight:600;color:#125f56}
+.actions a:first-child {background:#ffffffbd;border-radius:16px;padding:0 14px}
+.today .next {border-radius:17px;padding:16px;background:var(--card);font-size:14px}
+.next b,.heading a {color:var(--brand-strong)}
+.next span {flex:1}
+.heading h2 {margin:0;font-size:18px}
+.heading a {margin-left:auto;font-size:15px;padding-right:0}
+.heading span,.timeline small,.empty {font-size:13px;color:var(--text-secondary)}
+.timeline {padding:5px 14px;background:var(--card)}
+.timeline a {position:relative;font-size:15px;gap:18px}
+.timeline time {font-size:13px;font-weight:600;width:41px;flex:none;font-variant-numeric:tabular-nums}
+.timeline div {flex:1;padding:14px 0 14px 18px;border-left:2px solid var(--border);overflow-wrap:anywhere}
+.timeline div:before {content:"";position:absolute;top:calc(50% - 6px);left:54px;width:9px;height:9px;border-radius:50%;background:var(--brand);border:2px solid var(--card)}
+.team div:before {background:#e6a447}
+.finished strong {text-decoration:line-through;color:var(--text-secondary)}
+.timeline small {display:block;margin-top:4px;font-size:12px}
+.timeline .late {color:var(--danger)}
+.empty {margin:0 0 12px}
+[data-theme=dark] .mood {background:linear-gradient(110deg,#23473e,#245953);color:#f2fffa;--accent:#9ff1d4}
+[data-theme=dark] .warm {background:linear-gradient(110deg,#533c36,#69513b);--accent:#ffcea4}
+[data-theme=dark] .actions a:not(:first-child) {color:white}
+@media(min-width:560px){.mood {padding:24px 30px}.mood p {min-height:24px}.cat {right:5%}}
+</style>

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "cat-pet",
+  "description": "Receive companion state and drag the floating pet",
+  "windows": ["cat-pet"],
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
+}

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecoveryControl from '../components/RecoveryControl.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
@@ -6,16 +7,19 @@ import ContextMenu from '../components/ContextMenu.vue'
 import PaginationBar from '../components/PaginationBar.vue'
 import CountdownPill from '../components/CountdownPill.vue'
 import FatiguePreviewInline from '../components/FatiguePreviewInline.vue'
+import AttachmentPicker from '../components/AttachmentPicker.vue'
 import ScheduleLevelControl from '../components/ScheduleLevelControl.vue'
 import ReminderShortcutPicker from '../components/ReminderShortcutPicker.vue'
 import RepeatRuleEditor from '../components/RepeatRuleEditor.vue'
-import { AlertTriangle, BatteryMedium, Clock3, Layers3, MoreHorizontal } from 'lucide-vue-next'
+import { AlertTriangle, BatteryMedium, Clock3, Layers3, MoreHorizontal, CalendarPlus, Sparkles, X } from 'lucide-vue-next'
 import { formatTime, getDisplayTimezone, primaryTime, timeTypeLabel, statusLabel, isOverdue, toDatetimeLocalInTimezone, toSchedulePayload, zonedDateTimeToIso, formatProgressPercent, canTrackDailyProgress } from '../utils/helpers'
 import type { FatiguePreview, Schedule, ScheduleForm, ScheduleViewMode } from '../types'
 
 const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
+const files = ref<File[]>([])
+const saving = ref(false)
 const collapsedGroups = ref<string[]>([])
 const aiParsing = ref(false)
 const aiParseError = ref('')
@@ -139,10 +143,15 @@ async function confirmAiDraft() {
   store.scheduleForm.remindAt = draft.remindAt
   store.scheduleForm.urgencyLevel = draft.urgencyLevel
   store.scheduleForm.fatigueLevel = draft.fatigueLevel
-  showDraftConfirm.value = false
-  await store.createSchedule()
+  if (saving.value) return
+  saving.value = true
+  try {
+    if (await store.createSchedule(files.value)) showDraftConfirm.value = false
+  } finally { saving.value = false }
 }
 function cancelAiDraft() {
+  if (saving.value) return
+  store.openScheduleModal()
   showDraftConfirm.value = false
   aiParseError.value = ''
 }
@@ -164,6 +173,9 @@ watch([filterKeyword, filterDateFrom, filterDateTo, () => store.urgencyLevelFilt
 })
 watch(() => store.schedulePage.sort, () => {
   if (isGroupedView.value) store.loadSchedules({ page: 1 })
+})
+watch([() => store.scheduleModalOpen, showDraftConfirm], ([open, draft]) => {
+  if (!open && !draft) files.value = []
 })
 watch(() => store.scheduleModalOpen, isOpen => {
   if (!isOpen) createFatiguePreview.value = null
@@ -196,7 +208,7 @@ async function loadCreateFatiguePreview() {
 async function loadDraftFatiguePreview() {
   const version = ++draftPreviewVersion
   const draft = aiDraft.value
-  if (!showDraftConfirm.value || !hasPreviewTime(draft as ScheduleForm) || store.fatigueProfile?.fatigueTrackingEnabled === false) {
+  if (!showDraftConfirm.value || store.scheduleForm.recoveryType || !hasPreviewTime(draft as ScheduleForm) || store.fatigueProfile?.fatigueTrackingEnabled === false) {
     draftFatiguePreview.value = null
     return
   }
@@ -215,6 +227,7 @@ watch([
   () => store.scheduleForm.startTime,
   () => store.scheduleForm.endTime,
   () => store.scheduleForm.deadlineTime,
+  () => store.scheduleForm.recoveryType,
   () => store.scheduleForm.fatigueLevel,
 ], () => {
   clearTimeout(createPreviewTimer)
@@ -311,8 +324,8 @@ const serverSections = computed(() => {
     if (!seeded) {
       current.total += 1
       if (schedule.status === 'pending') current.pendingCount += 1
-      if (schedule.status === 'pending') current.plannedLoad += Number(schedule.fatigueWeight || 3)
-      if (schedule.status === 'completed') { current.completedCount += 1; current.completedLoad += Number(schedule.completedFatigueWeight || schedule.fatigueWeight || 3) }
+      if (schedule.status === 'pending') current.plannedLoad += Number(schedule.fatigueWeight ?? 3)
+      if (schedule.status === 'completed') { current.completedCount += 1; current.completedLoad += Number(schedule.completedFatigueWeight ?? schedule.fatigueWeight ?? 3) }
     }
     rows.set(id, current)
   }
@@ -403,16 +416,20 @@ function moveScheduleOrder(groupId: number, items: Schedule[], scheduleId: numbe
   else store.sortSchedules(groupId, ids)
 }
 async function createScheduleWithShortcut() {
-  const match = store.scheduleForm.title.trim().match(/^\/([^\s/]+)\s+(.+)$/)
-  if (match) {
-    let group = store.taskGroups.find(item => item.name === match[1])
-    if (!group) group = await store.createTaskGroupByName(match[1])
-    if (group) {
-      store.scheduleForm.groupId = String(group.id)
-      store.scheduleForm.title = match[2]
+  if (saving.value || aiParsing.value) return
+  saving.value = true
+  try {
+    const match = store.scheduleForm.title.trim().match(/^\/([^\s/]+)\s+(.+)$/)
+    if (match) {
+      let group = store.taskGroups.find(item => item.name === match[1])
+      if (!group) group = await store.createTaskGroupByName(match[1])
+      if (group) {
+        store.scheduleForm.groupId = String(group.id)
+        store.scheduleForm.title = match[2]
+      }
     }
-  }
-  await store.createSchedule()
+    await store.createSchedule(files.value)
+  } finally { saving.value = false }
 }
 function openGroupMenu(event: MouseEvent, group: any) {
   if (group.id <= 0) return
@@ -621,8 +638,10 @@ const contextItems = computed(() => {
           >
             <div>
               <strong>{{ s.title }}</strong>
+              <span v-if="s.teamScheduleBadge" class="tag blue">团队</span>
               <small>{{ s.groupName }} - {{ timeTypeLabel(s.timeType) }}</small>
-              <div class="schedule-levels">
+              <span v-if="s.recoveryType" class="recovery-badge">恢复 · {{ s.fatigueLabel }}</span>
+              <div v-else class="schedule-levels">
                 <span class="level-chip urgency"><AlertTriangle :size="12" />紧急 {{ s.urgencyLevel }} · {{ levelLabel(s.urgencyLevel, urgencyNames) }}</span>
                 <span class="level-chip fatigue"><BatteryMedium :size="12" />疲劳 {{ s.fatigueLevel }} · {{ levelLabel(s.fatigueLevel, fatigueNames) }} · {{ loadToScore(s.fatigueWeight) }} 分</span>
               </div>
@@ -668,38 +687,54 @@ const contextItems = computed(() => {
       />
     </section>
 
-    <div v-if="store.scheduleModalOpen" class="modal-backdrop" @click.self="store.closeScheduleModal()">
-      <section class="modal-panel"><div class="modal-head"><h2>新建日程</h2><button class="modal-close" @click="store.closeScheduleModal()">✕</button></div>
+    <div v-if="store.scheduleModalOpen" class="modal-backdrop" @click.self="!saving && store.closeScheduleModal()">
+      <section class="modal-panel personal-editor" role="dialog" aria-modal="true" aria-labelledby="create-heading">
+        <header class="modal-head">
+          <h2 id="create-heading"><CalendarPlus :size="21" />新建日程</h2>
+          <button class="modal-close" aria-label="关闭" @click="!saving && store.closeScheduleModal()"><X :size="19" /></button>
+        </header>
         <form @submit.prevent="createScheduleWithShortcut()">
-          <label>标题<input v-model="store.scheduleForm.title" placeholder="可输入 /分组名 日程标题 快捷创建分组" /></label>
-          <label>描述<textarea v-model="store.scheduleForm.description" rows="3" placeholder="补充地点或准备事项"></textarea></label>
-          <div class="ai-row">
-            <button type="button" class="ai-btn" @click="aiParseSchedule" :disabled="aiParsing">{{ aiParsing ? '解析中...' : 'AI 解析' }}</button>
-            <span v-if="aiParseError" class="muted" style="color:#e53e3e;font-size:12px">{{ aiParseError }}</span>
+          <div class="editor-body">
+            <div class="title-row">
+              <label>标题<input v-model="store.scheduleForm.title" placeholder="输入日程标题，或用 /分组名 快捷创建分组" /></label>
+              <button type="button" class="ai-btn" @click="aiParseSchedule" :disabled="aiParsing || saving">
+                <Sparkles :size="16" />{{ aiParsing ? '解析中…' : 'AI 解析' }}
+              </button>
+            </div>
+            <span v-if="aiParseError" role="alert">{{ aiParseError }}</span>
+            <label>描述<textarea v-model="store.scheduleForm.description" rows="2" placeholder="补充地点或准备事项（可选）"></textarea></label>
+            <div class="pair">
+              <label>模块<select v-model="store.scheduleForm.groupId"><option v-for="group in store.taskGroups" :key="group.id" :value="group.id">{{ group.name }}</option></select></label>
+              <label>类型<select v-model="store.scheduleForm.timeType"><option value="point_event">安排事项</option><option value="deadline_task">待办任务</option><option value="duration_task">时间段任务</option></select></label>
+            </div>
+            <RecoveryControl :form="store.scheduleForm" :request="store.request"/>
+            <div v-if="!store.scheduleForm.recoveryType" class="level-form-grid">
+              <ScheduleLevelControl v-model="store.scheduleForm.urgencyLevel" label="紧急度" :labels="urgencyNames" />
+              <ScheduleLevelControl v-model="store.scheduleForm.fatigueLevel" label="预计疲劳度" :labels="fatigueNames" allow-unset :weights="store.fatigueProfile?.weights" />
+            </div>
+            <div class="pair timing" :class="{ range: store.scheduleForm.timeType === 'duration_task' }">
+              <label v-if="store.scheduleForm.timeType === 'deadline_task'">截止时间<input v-model="store.scheduleForm.deadlineTime" type="datetime-local" /></label>
+              <label v-else>{{ store.scheduleForm.timeType === 'point_event' ? '发生时间' : '开始时间' }}<input v-model="store.scheduleForm.startTime" type="datetime-local" /></label>
+              <label v-if="store.scheduleForm.timeType === 'duration_task'">结束时间<input v-model="store.scheduleForm.endTime" type="datetime-local" /></label>
+              <label>{{ store.scheduleForm.recoveryType ? "恢复时长" : "预计投入时长" }}
+                <span class="minutes"><input v-model.number="store.scheduleForm.expectedMinutes" type="number" min="1" max="1440" placeholder="可选" /><span>分钟</span></span>
+              </label>
+              <ReminderShortcutPicker v-model="store.scheduleForm.remindAt" :base-time="reminderBaseTime" :base-label="reminderBaseLabel()" :presets="reminderPresets" :timezone="userTimezone" :disabled="store.loading" @error="store.notify" />
+            </div>
+            <FatiguePreviewInline v-if="createFatiguePreview && !store.scheduleForm.recoveryType" :preview="createFatiguePreview" />
+            <RepeatRuleEditor v-if="!store.scheduleForm.recoveryType" v-model:rrule="store.scheduleForm.rrule" v-model:excluded-dates="store.scheduleForm.excludedDates" />
+            <fieldset v-if="!store.scheduleForm.recoveryType" class="progress-block" data-testid="create-daily-progress">
+              <legend>每日进度</legend>
+              <label class="progress-toggle">
+                <input v-model="store.scheduleForm.progressTrackingEnabled" type="checkbox" :disabled="!canTrackProgress" />
+                启用每日进度（长期任务按天提交完成比例与疲劳）
+              </label>
+              <small v-if="!canTrackProgress" class="muted">「安排事项」和重复任务不支持每日进度；类型改为「待办任务」或「时间段任务」后可开启。</small>
+              <small v-else class="muted">开启后每天在任务详情提交累计完成比例，负荷按天计入个人完成负荷。</small>
+            </fieldset>
+            <AttachmentPicker v-model="files" :disabled="saving" :recurring="!!store.scheduleForm.rrule" />
           </div>
-          <label>模块<select v-model="store.scheduleForm.groupId"><option v-for="group in store.taskGroups" :key="group.id" :value="group.id">{{ group.name }}</option></select></label>
-          <label>类型<select v-model="store.scheduleForm.timeType"><option value="point_event">安排事项</option><option value="deadline_task">待办任务</option><option value="duration_task">时间段任务</option></select></label>
-          <div class="level-form-grid">
-            <ScheduleLevelControl v-model="store.scheduleForm.urgencyLevel" label="紧急度" :labels="urgencyNames" />
-            <ScheduleLevelControl v-model="store.scheduleForm.fatigueLevel" label="预计疲劳度" :labels="fatigueNames" allow-unset :weights="store.fatigueProfile?.weights" />
-          </div>
-          <label>预计投入时长<input v-model.number="store.scheduleForm.expectedMinutes" type="number" min="1" max="1440" placeholder="分钟，可选；未选疲劳等级时按它估算" /></label>
-          <label v-if="store.scheduleForm.timeType === 'point_event'">发生时间<input v-model="store.scheduleForm.startTime" type="datetime-local" /></label>
-          <label v-if="store.scheduleForm.timeType === 'deadline_task'">截止时间<input v-model="store.scheduleForm.deadlineTime" type="datetime-local" /></label>
-          <template v-if="store.scheduleForm.timeType === 'duration_task'"><label>开始时间<input v-model="store.scheduleForm.startTime" type="datetime-local" /></label><label>结束时间<input v-model="store.scheduleForm.endTime" type="datetime-local" /></label></template>
-          <FatiguePreviewInline v-if="createFatiguePreview" :preview="createFatiguePreview" />
-          <ReminderShortcutPicker v-model="store.scheduleForm.remindAt" :base-time="reminderBaseTime" :base-label="reminderBaseLabel()" :presets="reminderPresets" :timezone="userTimezone" :disabled="store.loading" @error="store.notify" />
-          <RepeatRuleEditor v-model:rrule="store.scheduleForm.rrule" v-model:excluded-dates="store.scheduleForm.excludedDates" />
-          <fieldset class="progress-block" data-testid="create-daily-progress">
-            <legend>每日进度</legend>
-            <label class="progress-toggle">
-              <input v-model="store.scheduleForm.progressTrackingEnabled" type="checkbox" :disabled="!canTrackProgress" />
-              启用每日进度（长期任务按天提交完成比例与疲劳）
-            </label>
-            <small v-if="!canTrackProgress" class="muted">「安排事项」和重复任务不支持每日进度；类型改为「待办任务」或「时间段任务」后可开启。</small>
-            <small v-else class="muted">开启后每天在任务详情提交累计完成比例，负荷按天计入个人完成负荷。</small>
-          </fieldset>
-          <div class="form-actions"><button type="button" @click="store.closeScheduleModal()">取消</button><button class="primary" :disabled="store.loading">保存</button></div>
+          <div class="form-actions"><button type="button" @click="!saving && store.closeScheduleModal()">取消</button><button class="primary" :disabled="store.loading || saving || aiParsing">{{ saving ? '保存中…' : '保存' }}</button></div>
         </form>
       </section>
     </div>
@@ -713,21 +748,79 @@ const contextItems = computed(() => {
           <label>描述<input v-model="aiDraft.description" placeholder="可选" /></label>
           <label>模块<select v-model="aiDraft.groupId"><option value="">未分组</option><option v-for="group in store.taskGroups" :key="group.id" :value="group.id">{{ group.name }}</option></select></label>
           <label>类型<select v-model="aiDraft.timeType"><option value="point_event">安排事项</option><option value="deadline_task">待办任务</option><option value="duration_task">时间段任务</option></select></label>
-          <div class="level-form-grid">
+          <span v-if="store.scheduleForm.recoveryType" class="recovery-badge">恢复日程 · 不计工作负荷</span>
+          <div v-else class="level-form-grid">
             <ScheduleLevelControl v-model="aiDraft.urgencyLevel" label="紧急度" :labels="urgencyNames" />
             <ScheduleLevelControl v-model="aiDraft.fatigueLevel" label="预计疲劳度" :labels="fatigueNames" :weights="store.fatigueProfile?.weights" />
           </div>
           <label v-if="aiDraft.timeType === 'point_event'">发生时间<input v-model="aiDraft.startTime" type="datetime-local" /></label>
           <label v-if="aiDraft.timeType === 'deadline_task'">截止时间<input v-model="aiDraft.deadlineTime" type="datetime-local" /></label>
           <template v-if="aiDraft.timeType === 'duration_task'"><label>开始时间<input v-model="aiDraft.startTime" type="datetime-local" /></label><label>结束时间<input v-model="aiDraft.endTime" type="datetime-local" /></label></template>
-          <FatiguePreviewInline v-if="draftFatiguePreview" :preview="draftFatiguePreview" />
+          <FatiguePreviewInline v-if="draftFatiguePreview && !store.scheduleForm.recoveryType" :preview="draftFatiguePreview" />
           <ReminderShortcutPicker v-model="aiDraft.remindAt" :base-time="aiReminderBaseTime" :base-label="aiReminderBaseLabel" :presets="reminderPresets" :timezone="userTimezone" @error="store.notify" />
+          <AttachmentPicker v-model="files" :disabled="saving" :recurring="!!store.scheduleForm.rrule" />
           <div class="form-actions">
             <button type="button" @click="cancelAiDraft">取消</button>
-            <button class="primary">确认保存</button>
+            <button class="primary" :disabled="saving">{{ saving ? '保存中…' : '确认保存' }}</button>
           </div>
         </form>
       </section>
     </div>
   </section>
 </template>
+
+<style scoped>
+.personal-editor {
+  display:flex; flex-direction:column; width:min(810px,100%); min-width:0;
+  max-height:calc(100dvh - 48px); padding:0; overflow:hidden; border-radius:18px;
+  --gutter:24px;
+}
+.personal-editor .modal-head,.personal-editor .form-actions {
+  flex:none; padding:14px var(--gutter); margin:0; background:var(--surface);
+}
+.personal-editor .modal-head {border-bottom:1px solid var(--border-soft)}
+.personal-editor h2,.personal-editor .modal-close,.title-row button {
+  display:flex;align-items:center;justify-content:center;gap:9px;
+}
+.personal-editor h2 {margin:0;font-size:19px}
+.personal-editor h2 svg {color:var(--primary)}
+.personal-editor .modal-close {background:transparent;border-color:transparent;color:var(--muted)}
+.personal-editor .modal-close:hover {background:var(--surface-muted);color:var(--text)}
+.personal-editor form {display:flex;flex-direction:column;min-height:0;gap:0}
+.editor-body {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding:18px var(--gutter) 22px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;container-type:inline-size}
+.pair,.level-form-grid,.title-row {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
+.title-row {grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px}
+.personal-editor .ai-btn {min-height:40px;gap:6px;border-color:transparent;padding:0 15px;font-weight:600}
+.personal-editor label {min-width:0;gap:7px;line-height:1.5}
+.editor-body :deep(input:not([type=checkbox])),.editor-body :deep(select),.editor-body textarea {
+  min-width:0;max-width:100%;min-height:40px;box-sizing:border-box;
+  font-family:inherit;font-size:14px;font-weight:400;line-height:1.45;border-radius:9px;
+}
+.editor-body textarea {resize:vertical;padding:9px 12px}
+.minutes {display:flex;position:relative;align-items:center}
+.minutes input {width:100%;padding-right:66px}
+.minutes span {position:absolute;right:32px;color:var(--muted);font-weight:500;pointer-events:none}
+.timing {row-gap:16px}
+.timing :deep(label:has(>small)) {grid-template-columns:auto 1fr;align-items:baseline}
+.timing :deep(label>small) {font-weight:400;color:var(--muted);font-size:12px}
+.timing :deep(label>input),.timing:not(.range) :deep(label:has(>small)),.timing :deep(.reminder-shortcuts) {grid-column:1/-1}
+.editor-body :deep(.reminder-shortcuts) {margin:0;padding:12px 14px;border-radius:12px;background:var(--surface-soft)}
+.editor-body :deep(.reminder-shortcut-head strong) {display:inline-flex;align-items:center;gap:6px}
+.editor-body :deep(fieldset:not(.schedule-level-control)) {min-width:0;border-radius:12px;margin:0;border-color:var(--border-soft)}
+.editor-body :deep(.progress-block small) {font-size:12px;line-height:1.6}
+.editor-body [role=alert] {color:var(--danger);font-size:13px}
+.personal-editor .form-actions {border-top:1px solid var(--border)}
+.personal-editor .form-actions button {font-size:14px;min-width:86px;min-height:40px;border-radius:10px}
+@container (max-width:600px) {
+  .personal-editor .level-form-grid {grid-template-columns:1fr;gap:12px}
+}
+@container (max-width:480px) {
+  .pair {grid-template-columns:1fr;gap:14px}
+}
+@media(max-width:760px){
+  .modal-backdrop:has(.personal-editor) {align-items:center}
+  .personal-editor {--gutter:16px;margin-top:0;max-height:calc(100dvh - 28px);border-radius:15px}
+  .personal-editor .ai-btn {padding:0 10px}
+  .personal-editor .modal-head,.personal-editor .form-actions {padding-block:10px}
+}
+</style>

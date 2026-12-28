@@ -67,6 +67,7 @@ const routeMeta = computed(() => {
     '/teams': { title: '团队', description: '查看成员、权限和协作空间' },
     '/tasks': { title: '团队任务', description: '跟进指派、截止时间与执行状态' },
     '/notifications': { title: '通知', description: '集中处理提醒和团队动态' },
+    '/community': { title: '社区', description: '交流经验，把合适的计划加入自己的日程' },
     '/tickets': { title: '问题反馈', description: '公开的问题大厅与处理进展' },
     '/fatigue/survey': { title: '疲劳调查', description: '记录今天的实际疲劳感受' },
     '/fatigue/report': { title: '疲劳回顾', description: '周 / 月疲劳与负荷回顾报告' },

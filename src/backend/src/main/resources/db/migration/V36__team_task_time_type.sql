@@ -1,0 +1,1 @@
+ALTER TABLE team_task ADD COLUMN time_type VARCHAR(20) NULL;

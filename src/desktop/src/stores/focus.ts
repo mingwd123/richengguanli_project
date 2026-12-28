@@ -21,6 +21,7 @@ export interface FocusTarget {
 }
 
 export interface FocusRecord {
+  target?: FocusTarget
   title: string
   startedAt: string
   plannedMinutes: number
@@ -37,7 +38,12 @@ const remainingSec = ref(0)
 const workMinutes = ref(Number(storage?.getItem(WORK_MINUTES_KEY)) || 25)
 const breakMinutes = ref(Number(storage?.getItem(BREAK_MINUTES_KEY)) || 5)
 const suppressNotifications = ref(storage?.getItem(SUPPRESS_KEY) !== 'false')
-const records = ref<FocusRecord[]>(loadRecords())
+let owner: number | undefined
+let report:((kind:'focus'|'rest',end:number,minutes:number)=>void)|undefined
+let restMinutes=0
+let sessionMinutes = workMinutes.value
+const records = ref<FocusRecord[]>([])
+function recordKey() { return RECORDS_KEY + ':' + owner }
 
 let endsAt = 0
 let startedAt = ''
@@ -46,7 +52,7 @@ let lastTrayMinute = -1
 
 function loadRecords(): FocusRecord[] {
   try {
-    const parsed = JSON.parse(storage?.getItem(RECORDS_KEY) || '[]')
+    const parsed = JSON.parse(storage?.getItem(recordKey()) || '[]')
     return Array.isArray(parsed) ? parsed : []
   } catch {
     return []
@@ -54,7 +60,10 @@ function loadRecords(): FocusRecord[] {
 }
 
 function persistRecords() {
-  storage?.setItem(RECORDS_KEY, JSON.stringify(records.value.slice(0, MAX_RECORDS)))
+  records.value.splice(MAX_RECORDS)
+  if (owner) {
+    try { storage?.setItem(recordKey(), JSON.stringify(records.value)) } catch { /* keep in memory */ }
+  }
 }
 
 function formatClock(seconds: number) {
@@ -77,10 +86,13 @@ function syncTray(force = false) {
 }
 
 function appendRecord(finished: boolean) {
-  if (!startedAt || phase.value === 'idle') return
-  const planned = workMinutes.value
-  const actual = Math.max(1, Math.round((Date.now() - new Date(startedAt).getTime()) / 60000))
+  if (!startedAt || phase.value !== 'work') return
+  const planned = sessionMinutes
+  const left = paused.value ? remainingSec.value : Math.max(0, (endsAt - Date.now()) / 1000)
+  const actual = finished ? planned : Math.max(0, Math.round(planned - left / 60))
+  if (!actual) return
   records.value.unshift({
+    target: target.value || undefined,
     title: target.value?.title || '自由专注',
     startedAt,
     plannedMinutes: planned,
@@ -91,6 +103,8 @@ function appendRecord(finished: boolean) {
 }
 
 async function enterBreak() {
+  report?.('focus',endsAt,sessionMinutes)
+  restMinutes=breakMinutes.value
   appendRecord(true)
   phase.value = 'break'
   paused.value = false
@@ -102,8 +116,9 @@ async function enterBreak() {
 }
 
 async function finishCycle() {
-  await sendPlainNotification('休息结束', '可以开始下一段专注了')
+  report?.('rest',endsAt,restMinutes)
   stopInternal()
+  await sendPlainNotification('休息结束', '可以开始下一段专注了')
 }
 
 function stopInternal() {
@@ -136,7 +151,27 @@ function ensureTimer() {
 }
 
 export function useFocus() {
+  function setOwner(id?: number,notify?:typeof report) {
+    report=notify
+    if (owner === id) return
+    if (phase.value !== 'idle') stop()
+    owner = id
+    records.value = id ? loadRecords() : []
+  }
+
+  function rest() {
+    if (phase.value !== 'idle') return
+    restMinutes=breakMinutes.value
+    phase.value = 'break'
+    remainingSec.value = breakMinutes.value * 60
+    endsAt = Date.now() + remainingSec.value * 1000
+    syncTray(true)
+    ensureTimer()
+  }
+
   function start(nextTarget?: FocusTarget) {
+    if (phase.value !== 'idle') return
+    sessionMinutes = workMinutes.value
     target.value = nextTarget || null
     phase.value = 'work'
     paused.value = false
@@ -199,7 +234,7 @@ export function useFocus() {
     records,
     running,
     todayMinutes,
-    start,
+    setOwner, rest, start,
     toggle,
     stop,
     setWorkMinutes,

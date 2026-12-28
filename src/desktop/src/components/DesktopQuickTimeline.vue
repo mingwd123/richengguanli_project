@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PlanningAssistant from '@web/components/PlanningAssistant.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -40,6 +41,10 @@ import type {
 } from '@web/types'
 import { countdown, dateKeyInTimezone, formatTime, getDisplayTimezone, progressCompletionActionLabel, statusLabel, toApiTimePayload, toSchedulePayload } from '@web/utils/helpers'
 // 进度面板与网页端共用，避免桌面端再实现一套每日进度规则。
+import QuickDay from './QuickDay.vue'
+import QuickExecution from './QuickExecution.vue'
+import ScheduleAttachments from '@web/components/ScheduleAttachments.vue'
+import AttachmentPicker from '@web/components/AttachmentPicker.vue'
 import ScheduleProgressPanel from '@web/components/ScheduleProgressPanel.vue'
 import {
   buildTimelineStats,
@@ -184,9 +189,32 @@ const createForm = ref<ScheduleForm>(newScheduleForm())
 const teamCreateForm = ref<TaskForm>(newTeamTaskForm())
 const scheduleEditForm = ref<ScheduleForm>(newScheduleForm())
 const taskEditForm = ref<QuickTaskEditForm>(newTaskEditForm())
-const todayKey = computed(() => store.fatigueDaily?.localDate
-  || store.fatigueSurveyToday?.localDate
-  || dateKeyInTimezone(now.value, timezone.value))
+const todayKey = computed(() => dateKeyInTimezone(now.value, timezone.value))
+const quickText = ref('')
+const files = ref<File[]>([])
+const showOverview = computed(() => quickViewMode.value === 'time' && quickScheduleStatus.value === 'pending')
+async function quickAdd(title:string,startTime:string) {
+  if (formBusy.value) return
+  const group = store.taskGroups[0]
+  if (!group) return store.notify('请在完整工作台先创建分组')
+  if (Date.parse(zonedDatetimeLocalToIso(startTime,timezone.value)) < Date.now())
+    return store.notify('时间已过，请输入未来时间或用右上角加号补记')
+  const form = {...newScheduleForm(),title,startTime,groupId:String(group.id),fatigueLevel:null}
+  formBusy.value=true
+  try {
+    await store.request('/schedules',{method:'POST',body:JSON.stringify(schedulePayload(form))})
+    quickText.value=''
+    store.notify('已添加到 '+startTime.replace('T',' '))
+    await refreshQuickWorkspace()
+  } catch (error:any) { store.notify(error.message || '保存失败') }
+  finally {formBusy.value=false}
+}
+
+async function openSuggested(item:Schedule) {
+  scheduleDetail.value=item
+  await pushView({kind:'schedule-detail',id:item.id,scrollTop:0})
+  await loadScheduleDetail(item.id)
+}
 const todayLabel = computed(() => new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'UTC',
   month: 'long',
@@ -283,7 +311,7 @@ const personalSections = computed<QuickSection[]>(() => {
       total: items.length,
       pendingCount: items.length,
       completedCount: 0,
-      plannedLoad: items.reduce((sum, item) => sum + Number((item.raw as Schedule).fatigueWeight || 3), 0),
+      plannedLoad: items.reduce((sum, item) => sum + Number((item.raw as Schedule).fatigueWeight ?? 3), 0),
       completedLoad: 0,
       items,
     }))
@@ -583,7 +611,7 @@ async function selectQuickScheduleStatus(status: QuickScheduleStatus) {
 }
 
 async function openFatigueSurvey() {
-  const localDate = store.fatigueSurveyToday?.localDate || store.fatigueDaily?.localDate || todayKey.value
+  const localDate = todayKey.value
   await pushView({ kind: 'fatigue-survey', localDate, scrollTop: 0 })
 }
 
@@ -958,9 +986,7 @@ async function handleTeamCreateChange(teamId: string) {
 
 async function openEntry(entry: QuickEntry) {
   if (entry.sourceType === 'schedule') {
-    scheduleDetail.value = entry.raw as Schedule
-    await pushView({ kind: 'schedule-detail', id: entry.raw.id, scrollTop: 0 })
-    await loadScheduleDetail(entry.raw.id)
+    await openSuggested(entry.raw as Schedule)
     return
   }
 
@@ -1046,11 +1072,19 @@ function validateSchedule(form: ScheduleForm) {
 }
 
 async function submitCreateSchedule() {
+  if (formBusy.value) return
   const error = validateSchedule(createForm.value)
   if (error) return store.notify(error)
   formBusy.value = true
   try {
-    await store.request('/schedules', { method: 'POST', body: JSON.stringify(schedulePayload(createForm.value)) })
+    const payload = JSON.stringify(schedulePayload(createForm.value))
+    if (files.value.length) {
+      const body=new FormData()
+      body.append('schedule', new Blob([payload],{type:'application/json'}),'schedule.json')
+      files.value.forEach(file=>body.append('files',file))
+      await store.request('/schedules/with-attachments',{method:'POST',body})
+      files.value=[]
+    } else await store.request('/schedules',{method:'POST',body:payload})
     createForm.value = newScheduleForm()
     ensureCreateFormDefaults()
     await refreshQuickWorkspace()
@@ -1241,7 +1275,9 @@ async function openScheduleEdit() {
     deadlineTime: isoToZonedDatetimeLocal(item.deadlineTime, timezone.value),
     remindAt: isoToZonedDatetimeLocal(item.pendingReminders?.[0]?.remindAt || item.remindAt || '', timezone.value),
     urgencyLevel: item.urgencyLevel || 3,
-    fatigueLevel: item.fatigueLevel || 3,
+    fatigueLevel: item.fatigueLevelSource === 'user' ? item.fatigueLevel : null,
+    recoveryType: item.recoveryType,
+    expectedMinutes: item.expectedMinutes,
     rrule: item.rrule || '',
     excludedDates: [...(item.excludedDates || [])],
     progressTrackingEnabled: Boolean(item.progressTrackingEnabled),
@@ -1388,6 +1424,7 @@ async function saveTaskEdit() {
 }
 
 async function openFullWorkspace() {
+  if (files.value.length && !window.confirm('选中的附件无法转到完整工作台，继续将丢弃未上传的附件。')) return
   if (aiBreakdownSaving.value) return
   let target = quickSource.value === 'personal'
     ? `/schedules?view=${encodeURIComponent(quickViewMode.value)}&status=${encodeURIComponent(quickScheduleStatus.value)}`
@@ -1428,6 +1465,10 @@ function handleEscape(event: KeyboardEvent) {
 
 watch(() => store.profile?.id, (id, previousId) => {
   if (id !== previousId) {
+    quickText.value=''
+    files.value=[]
+    if (previousId) createForm.value=newScheduleForm()
+    createFormInitialized=false
     for (const mode of ['time', 'group', 'urgency', 'fatigue'] as ScheduleViewMode[]) {
       quickPersonalRequests[mode] += 1
       quickScheduleResults.value[mode] = null
@@ -1488,10 +1529,19 @@ onUnmounted(() => {
   <section ref="workspaceRoot" class="desktop-quick-timeline" aria-label="快捷任务工作区" @scroll.passive="handleWorkspaceScroll">
     <template v-if="activeView.kind === 'timeline'">
       <header class="quick-timeline-header">
-        <div>
+        <div class="quick-timeline-heading">
           <p>{{ quickSource === 'personal' ? '个人日程' : '团队任务' }}</p>
           <h1>{{ todayLabel }}</h1>
           <span>{{ stats.active ? `${stats.active} 项进行中` : `${quickHeaderCount} 项已安排` }}<b v-if="stats.overdue">{{ stats.overdue }} 项逾期</b></span>
+        </div>
+        <div class="quick-timeline-controls">
+          <div class="quick-source-switch" role="tablist" aria-label="快捷窗口来源">
+            <button type="button" :class="{ active: quickSource === 'personal' }" role="tab" :aria-selected="quickSource === 'personal'" @click="selectQuickSource('personal')"><CalendarClock :size="14" />个人日程</button>
+            <button type="button" :class="{ active: quickSource === 'team' }" role="tab" :aria-selected="quickSource === 'team'" @click="selectQuickSource('team')"><UserRound :size="14" />团队任务</button>
+          </div>
+          <div v-if="quickSource === 'personal'" class="quick-view-switch" role="tablist" aria-label="个人日程查看方式">
+            <button v-for="option in quickViewOptions" :key="option.value" type="button" :class="{ active: quickViewMode === option.value }" role="tab" :aria-selected="quickViewMode === option.value" @click="selectQuickView(option.value)"><component :is="option.icon" :size="14" />{{ option.label }}</button>
+          </div>
         </div>
         <div class="quick-header-actions">
           <button type="button" class="icon-button" title="刷新数据" aria-label="刷新数据" :disabled="store.loading || quickRefreshLoading" @click="refreshQuickWorkspace"><RefreshCw :class="{ spinning: store.loading || quickRefreshLoading }" :size="17" /></button>
@@ -1499,11 +1549,6 @@ onUnmounted(() => {
           <button type="button" class="icon-button" title="打开完整工作台" aria-label="打开完整工作台" @click="openFullWorkspace"><PanelTopOpen :size="17" /></button>
         </div>
       </header>
-
-      <div class="quick-source-switch" role="tablist" aria-label="快捷窗口来源">
-        <button type="button" :class="{ active: quickSource === 'personal' }" role="tab" :aria-selected="quickSource === 'personal'" @click="selectQuickSource('personal')"><CalendarClock :size="14" />个人日程</button>
-        <button type="button" :class="{ active: quickSource === 'team' }" role="tab" :aria-selected="quickSource === 'team'" @click="selectQuickSource('team')"><UserRound :size="14" />团队任务</button>
-      </div>
 
       <div v-if="quickDataError" class="quick-data-warning">
         <span>{{ quickDataLoaded ? '数据刷新失败，当前显示上次成功结果' : quickDataError }}</span>
@@ -1514,11 +1559,10 @@ onUnmounted(() => {
         <div class="quick-view-switch" role="tablist" aria-label="个人日程状态">
           <button v-for="option in quickStatusOptions" :key="option.value" type="button" :class="{ active: quickScheduleStatus === option.value }" role="tab" :aria-selected="quickScheduleStatus === option.value" @click="selectQuickScheduleStatus(option.value)">{{ option.label }}</button>
         </div>
-        <div class="quick-view-switch" role="tablist" aria-label="个人日程查看方式">
-          <button v-for="option in quickViewOptions" :key="option.value" type="button" :class="{ active: quickViewMode === option.value }" role="tab" :aria-selected="quickViewMode === option.value" @click="selectQuickView(option.value)"><component :is="option.icon" :size="13" />{{ option.label }}</button>
-        </div>
-
-        <section class="quick-fatigue-summary" role="button" tabindex="0" @click="openFatigueSurvey" @keydown.enter="openFatigueSurvey" @keydown.space.prevent="openFatigueSurvey">
+        <QuickDay v-if="showOverview && store.profile" :key="store.profile.id+'-'+todayKey"
+          v-model="quickText" :now="now" :date="todayKey" :zone="timezone" :busy="formBusy"
+          :tracking="fatigueTrackingOn" @survey="openFatigueSurvey" @add="quickAdd" @open="openSuggested" />
+        <section v-else class="quick-fatigue-summary" role="button" tabindex="0" @click="openFatigueSurvey" @keydown.enter="openFatigueSurvey" @keydown.space.prevent="openFatigueSurvey">
           <div><span>个人预计负荷</span><strong>{{ store.fatigueDaily?.predictedScore ?? '--' }}<small> 分 · {{ fatigueStateLabel }}</small></strong></div>
           <div><span>{{ quickScheduleStatus === 'completed' ? '完成负荷' : quickScheduleStatus === 'cancelled' ? '取消记录' : '计划 / 上限' }}</span><strong>{{ quickScheduleStatus === 'completed' ? `${quickHistoryLoad} 点` : quickScheduleStatus === 'cancelled' ? `${quickScheduleResult?.total || 0} 项` : `${store.fatigueDaily?.plannedLoad ?? 0} / ${store.fatigueDaily?.capacity75 ?? store.fatigueProfile?.capacity75 ?? 18}` }}</strong></div>
           <div><span>调查</span><strong>{{ fatigueSurveyStatus }}</strong></div>
@@ -1526,7 +1570,8 @@ onUnmounted(() => {
           <span class="quick-load-track"><i :style="{ width: `${quickLoadPercent}%` }"></i></span>
         </section>
 
-        <div v-if="fatigueAlertText" class="quick-load-alert"><AlertTriangle :size="15" /><span>{{ fatigueAlertText }}</span></div>
+        <PlanningAssistant v-if="showOverview" :request="store.request" :tired="Number(store.fatigueDaily?.predictedScore)>=70" @updated="refreshQuickWorkspace"/>
+        <div v-if="fatigueAlertText && !showOverview" class="quick-load-alert"><AlertTriangle :size="15" /><span>{{ fatigueAlertText }}</span></div>
 
         <section v-if="store.fatigueSurveyToday?.pending" class="quick-survey-banner">
           <div><BatteryMedium :size="16" /><span><strong>今日日终调查待填写</strong><small>记录实际感受，帮助校准个人承受上限</small></span></div>
@@ -1540,7 +1585,7 @@ onUnmounted(() => {
           <section v-for="section in personalSections" v-else :key="section.key" class="quick-personal-section">
             <div class="quick-section-heading"><component :is="quickViewMode === 'group' ? Layers3 : quickViewMode === 'urgency' ? AlertTriangle : BatteryMedium" :size="15" /><span>{{ section.label }}</span><em>{{ sectionLoadText(section) }}</em></div>
             <article v-for="entry in section.items.slice(0, 8)" :key="entry.key" class="quick-unscheduled-item quick-personal-item" @click="openEntry(entry)">
-              <div><strong>{{ entry.raw.title }}</strong><small>{{ formatTime(displayScheduleTime(entry.raw as Schedule)) }} · 紧急 {{ (entry.raw as Schedule).urgencyLevel }} · 疲劳 {{ displayFatigueLevel(entry.raw as Schedule) }} / {{ displayFatigueWeight(entry.raw as Schedule) }} 点</small></div>
+              <div><strong>{{ entry.raw.title }}</strong><small>{{ formatTime(displayScheduleTime(entry.raw as Schedule)) }}<template v-if="(entry.raw as Schedule).recoveryType"> · 恢复 {{ (entry.raw as Schedule).fatigueLabel }}</template><template v-else> · 紧急 {{ (entry.raw as Schedule).urgencyLevel }} · 疲劳 {{ displayFatigueLevel(entry.raw as Schedule) }} / {{ displayFatigueWeight(entry.raw as Schedule) }} 点</template></small></div>
               <button v-if="canAct(entry)" type="button" class="quick-action" :title="actionLabel(entry)" :aria-label="actionLabel(entry)" @click.stop="performAction(entry)"><component :is="actionIcon(entry)" :size="15" /></button>
               <ChevronRight v-else :size="16" />
             </article>
@@ -1561,7 +1606,7 @@ onUnmounted(() => {
         <button v-if="overdueEntries.length > 8 && quickSource === 'personal'" type="button" class="quick-section-more" @click="openFullScheduleView">查看全部 {{ overdueEntries.length }} 项</button>
       </section>
 
-      <section class="quick-timeline-track" aria-label="今日时间轴">
+      <section v-if="quickSource === 'team' || timelineRows.length > 1 || !quickDataLoaded" class="quick-timeline-track" aria-label="今日时间轴">
         <div v-if="quickDataLoading && !quickDataLoaded" class="quick-empty-state"><RefreshCw class="spinning" :size="22" /><span>正在加载{{ quickSource === 'personal' ? '个人日程' : '团队任务' }}...</span></div>
         <div v-else-if="quickDataError && !quickDataLoaded" class="quick-empty-state"><AlertTriangle :size="24" /><strong>暂时无法加载{{ quickSource === 'personal' ? '个人日程' : '团队任务' }}</strong><button type="button" @click="loadQuickTimelineData(true, quickViewMode, quickSource)">重试</button></div>
         <div v-else-if="timelineRows.length === 1" class="quick-empty-state">
@@ -1583,7 +1628,7 @@ onUnmounted(() => {
                     <span class="quick-kind-label"><CircleDot v-if="row.entry.range.kind === 'point_event'" :size="13" /><Flag v-else-if="row.entry.range.kind === 'deadline_task'" :size="13" /><Clock3 v-else :size="13" />{{ kindLabel(row.entry.range.kind) }}</span>
                     <span :class="['quick-status-label', row.entry.presentation]">{{ presentationLabel(row.entry.presentation) }}</span>
                   </span>
-                  <strong>{{ row.entry.raw.title }}</strong><small>{{ row.entry.sourceLabel }}</small>
+                  <strong>{{ row.entry.raw.title }}</strong><small>{{ row.entry.sourceLabel }}<template v-if="row.entry.sourceType==='schedule' && (row.entry.raw as Schedule).recoveryType"> · 恢复 {{ (row.entry.raw as Schedule).fatigueLabel }}</template></small>
                 </button>
                 <button v-if="canAct(row.entry)" type="button" class="quick-card-action" :title="actionLabel(row.entry)" :aria-label="actionLabel(row.entry)" @click="performAction(row.entry)"><component :is="actionIcon(row.entry)" :size="15" /></button>
               </div>
@@ -1626,7 +1671,9 @@ onUnmounted(() => {
             <small>只填标题、时间和紧急度，保存后自动收起</small>
           </label>
         </div>
-        <DesktopQuickScheduleEditor v-if="createKind === 'schedule'" v-model="createForm" :groups="store.taskGroups" :busy="formBusy" :reminder-presets="store.notificationPreferences.reminderPresetMinutes" :timezone="timezone" :ai-enabled="true" :ai-busy="aiParsing" :ai-error="aiParseError" :ai-notice="aiParseNotice" :minimal="quickMinimalMode" submit-label="创建日程" @ai-parse="parseCreateWithAi" @error="store.notify" @submit="submitCreateSchedule" />
+        <DesktopQuickScheduleEditor v-if="createKind === 'schedule'" v-model="createForm" :groups="store.taskGroups" :busy="formBusy" :reminder-presets="store.notificationPreferences.reminderPresetMinutes" :timezone="timezone" :ai-enabled="true" :ai-busy="aiParsing" :ai-error="aiParseError" :ai-notice="aiParseNotice" :minimal="quickMinimalMode" submit-label="创建日程" @ai-parse="parseCreateWithAi" @error="store.notify" @submit="submitCreateSchedule">
+          <AttachmentPicker v-if="!quickMinimalMode || files.length" v-model="files" :disabled="formBusy" :recurring="!!createForm.rrule" />
+        </DesktopQuickScheduleEditor>
         <DesktopQuickTeamTaskCreator v-else v-model="teamCreateForm" :teams="store.teams" :groups="teamCreateGroups" :members="teamCreateMembers" :busy="formBusy" :loading-context="teamCreateContextLoading" :reminder-presets="store.notificationPreferences.reminderPresetMinutes" :timezone="timezone" :ai-breakdown-busy="aiBreaking" :ai-optimize-busy="aiOptimizingDescription" :ai-error="teamAiError" :ai-notice="teamAiNotice" @ai-breakdown="breakDownTeamTaskWithAi" @ai-optimize="optimizeTeamDescriptionWithAi" @error="store.notify" @team-change="handleTeamCreateChange" @submit="submitCreateTeamTask" />
       </template>
       <DesktopQuickTeamBreakdown v-else-if="activeView.kind === 'team-breakdown'" v-model="aiBreakdownTasks" :members="teamCreateMembers" :busy="aiBreakdownSaving" @cancel="cancelTeamBreakdown" @submit="submitTeamBreakdown" />
@@ -1637,7 +1684,7 @@ onUnmounted(() => {
           <label :class="{ active: scheduleEditScope === 'occurrence' }"><input v-model="scheduleEditScope" type="radio" value="occurrence" :disabled="formBusy" />仅此实例</label>
           <label :class="{ active: scheduleEditScope === 'series' }"><input v-model="scheduleEditScope" type="radio" value="series" :disabled="formBusy" />整个系列</label>
         </div>
-        <DesktopQuickScheduleEditor v-model="scheduleEditForm" :groups="store.taskGroups" :busy="formBusy" :reminder-presets="store.notificationPreferences.reminderPresetMinutes" :timezone="timezone" :repeat-enabled="!scheduleIsRecurring || scheduleEditScope === 'series'" submit-label="保存修改" @error="store.notify" @submit="saveScheduleEdit" />
+        <DesktopQuickScheduleEditor v-model="scheduleEditForm" :recovery-locked="scheduleIsRecurring || !!scheduleDetail?.sourceTeamTaskId || !!scheduleDetail?.progressTrackingEnabled || scheduleDetail?.status!=='pending'" :groups="store.taskGroups" :busy="formBusy" :reminder-presets="store.notificationPreferences.reminderPresetMinutes" :timezone="timezone" :repeat-enabled="!scheduleIsRecurring || scheduleEditScope === 'series'" submit-label="保存修改" @error="store.notify" @submit="saveScheduleEdit" />
       </template>
       <DesktopQuickTaskEditor v-else-if="activeView.kind === 'task-edit'" v-model="taskEditForm" :groups="teamTaskGroups" :busy="formBusy" :reminder-presets="store.notificationPreferences.reminderPresetMinutes" :timezone="timezone" @error="store.notify" @submit="saveTaskEdit" />
 
@@ -1648,6 +1695,10 @@ onUnmounted(() => {
           <div><span :class="['quick-status-label', schedulePresentation]">{{ presentationLabel(schedulePresentation) }}</span><h2>{{ scheduleDetail.title }}</h2><p>{{ scheduleDetail.groupName || '未分组' }} · {{ kindLabel(scheduleDetail.timeType) }}</p></div>
           <button type="button" class="icon-button" title="编辑日程" aria-label="编辑日程" @click="openScheduleEdit"><Edit3 :size="16" /></button>
         </header>
+        <QuickExecution v-if="store.profile" :key="'s'+scheduleDetail.id" :owner="store.profile.id"
+          :task="{kind:'schedule',id:scheduleDetail.id,title:scheduleDetail.title}" :pending="scheduleDetail.status==='pending' && !scheduleDetail.recoveryType"/>
+        <ScheduleAttachments :key="scheduleDetail.id" :schedule-id="scheduleDetail.id"/>
+        <span v-if="scheduleDetail.recoveryType" class="recovery-badge">恢复 · {{ scheduleDetail.fatigueLabel }}</span>
         <p v-if="scheduleDetail.description" class="quick-detail-description">{{ scheduleDetail.description }}</p>
         <dl class="quick-detail-list">
           <div v-if="scheduleDetail.timeType === 'point_event'"><dt>发生时间</dt><dd>{{ formatTime(scheduleDetail.startTime) }}</dd></div>
@@ -1679,6 +1730,8 @@ onUnmounted(() => {
           <div><span class="quick-status-label">{{ statusLabel(teamTaskDetail.status) }}</span><h2>{{ teamTaskDetail.title }}</h2><p>{{ teamTaskDetail.teamName }} · {{ teamTaskDetail.groupName || '未分组' }}</p></div>
           <button v-if="canManageTeamTask" type="button" class="icon-button" title="编辑团队任务" aria-label="编辑团队任务" @click="openTaskEdit"><Edit3 :size="16" /></button>
         </header>
+        <QuickExecution v-if="store.profile" :key="'t'+teamTaskDetail.id" :owner="store.profile.id"
+          :task="{kind:'team_task',id:teamTaskDetail.id,title:teamTaskDetail.title}" :pending="teamTaskDetail.status==='active'"/>
         <p v-if="teamTaskDetail.description" class="quick-detail-description">{{ teamTaskDetail.description }}</p>
         <dl class="quick-detail-list">
           <div><dt>创建者</dt><dd>{{ teamTaskDetail.creatorName }}</dd></div>

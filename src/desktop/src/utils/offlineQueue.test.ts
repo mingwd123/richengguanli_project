@@ -3,6 +3,7 @@ import {
   matchOfflineQueueRule,
   offlineDraftDetail,
   offlineDraftLabel,
+  offlineUserId,
   pickHydrationSnapshot,
   type OfflineSnapshotMap,
 } from './offlineQueue'
@@ -38,20 +39,22 @@ describe('hydration snapshot pick', () => {
   const base = { profile: null, today: null, schedules: [], sectionSummaries: [], scheduleStatusCounts: {} }
   const now = Date.parse('2026-10-16T08:00:00+08:00')
 
-  it('picks the latest same-day snapshot across users', () => {
+  it('only picks the current user snapshot', () => {
     const map: OfflineSnapshotMap = {
       '1': { ...base, userId: 1, savedAt: '2026-10-15T23:30:00+08:00' },
       '2': { ...base, userId: 2, savedAt: '2026-10-16T07:00:00+08:00' },
       '3': { ...base, userId: 3, savedAt: '2026-10-16T06:00:00+08:00' },
     }
-    expect(pickHydrationSnapshot(map, timezone, now)?.userId).toBe(2)
+    expect(pickHydrationSnapshot(map, timezone, now, 3)?.userId).toBe(3)
+    expect(pickHydrationSnapshot(map, timezone, now, 1)).toBeNull()
+    expect(pickHydrationSnapshot(map, timezone, now)).toBeNull()
   })
 
   it('rejects snapshots from another day to avoid stale materialized instances', () => {
     const map: OfflineSnapshotMap = {
       '1': { ...base, userId: 1, savedAt: '2026-10-15T23:59:00+08:00' },
     }
-    expect(pickHydrationSnapshot(map, timezone, now)).toBeNull()
+    expect(pickHydrationSnapshot(map, timezone, now, 1)).toBeNull()
   })
 
   it('treats UTC-midnight boundary by user timezone', () => {
@@ -59,11 +62,26 @@ describe('hydration snapshot pick', () => {
     const map: OfflineSnapshotMap = {
       '1': { ...base, userId: 1, savedAt: '2026-10-15T16:30:00.000Z' },
     }
-    expect(pickHydrationSnapshot(map, timezone, now)?.userId).toBe(1)
+    expect(pickHydrationSnapshot(map, timezone, now, 1)?.userId).toBe(1)
   })
 
   it('handles empty or broken maps', () => {
-    expect(pickHydrationSnapshot({}, timezone, now)).toBeNull()
-    expect(pickHydrationSnapshot(null as unknown as OfflineSnapshotMap, timezone, now)).toBeNull()
+    expect(pickHydrationSnapshot({}, timezone, now, 1)).toBeNull()
+    expect(pickHydrationSnapshot(null as unknown as OfflineSnapshotMap, timezone, now, 1)).toBeNull()
+  })
+})
+
+describe('offline cache account identity', () => {
+  const token = (sub: unknown) => `header.${btoa(JSON.stringify({ sub }))}.signature`
+
+  it('reads the account identifier from an existing session', () => {
+    expect(offlineUserId(token('42'))).toBe(42)
+    expect(offlineUserId(token('9223372036854775807'))).toBeNull()
+  })
+
+  it('rejects missing, malformed and invalid account identifiers', () => {
+    for (const value of ['', 'invalid', token(null), token(-1), token(1.5), token('abc')]) {
+      expect(offlineUserId(value)).toBeNull()
+    }
   })
 })

@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import CatHouse from '../components/CatHouse.vue'
+import { todayPose } from '../utils/companion'
+import PlanningAssistant from '../components/PlanningAssistant.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
 import { useTeamsStore } from '../stores/teams'
 import CountdownPill from '../components/CountdownPill.vue'
-import { formatTime, countdown, isOverdue, groupByTaskState, getDisplayTimezone, formatProgressPercent } from '../utils/helpers'
+import { formatTime, countdown, isOverdue, groupByTaskState, dateKeyInTimezone, getDisplayTimezone, formatProgressPercent } from '../utils/helpers'
 import { aiSuggestionActionState, buildAiReorderDraft, type AiReorderDraft } from '../utils/aiArrangeDraft'
 import type { Schedule, ScheduleViewMode, TimelineItem, AiArrangeResult, AiArrangeSuggestion } from '../types'
 import { buildTodayScheduleSections } from '../utils/scheduleViews'
@@ -289,6 +292,9 @@ async function loadAiPlan() {
 
 const arrangeResult = ref<AiArrangeResult | null>(null)
 const arrangeLoading = ref(false)
+const selectedDay = ref('')
+const selectedLoad = computed(()=>arrangeResult.value?.days?.find(d=>d.date===selectedDay.value))
+const selectedItems = computed(()=>arrangeResult.value?.items?.filter(i=>i.date===selectedDay.value) || [])
 const arrangeApplyingKey = ref('')
 const arrangeApplyErrors = ref<Record<string, string>>({})
 const reorderDraft = ref<AiReorderDraft | null>(null)
@@ -297,11 +303,16 @@ function arrangeDisabledLabel(result: AiArrangeResult) {
   return result.reason || 'AI 数据记录已关闭，排程建议已停用'
 }
 async function loadArrangeSuggestions() {
+  if (arrangeLoading.value) return
   arrangeLoading.value = true
+  arrangeResult.value = null
+  selectedDay.value = ''
   arrangeApplyErrors.value = {}
   reorderDraft.value = null
   try {
-    arrangeResult.value = await store.arrangeSchedules()
+    const result = await store.arrangeSchedules()
+    arrangeResult.value = result
+    selectedDay.value = result.focusDate || result.highLoadDays?.[0] || result.days?.find(d=>d.count)?.date || ''
   } catch (e: any) {
     arrangeResult.value = null
     store.notify('排程建议加载失败: ' + (e.message || '服务不可用'))
@@ -455,6 +466,7 @@ function openSchedules() {
     <section class="home-fatigue-strip" :class="{ pending: fatigueSurveyPending }">
       <span class="home-fatigue-icon"><BatteryMedium :size="18" /></span>
       <div class="home-fatigue-copy">
+        <span class="recovery-badge" v-if="fatigueSummary?.recoveryCount">今日恢复 {{ fatigueSummary.recoveryCount }} 次 · 估算缓解 {{ fatigueSummary.reliefScore }} 分</span>
         <strong>{{ fatigueSurveyPending ? '今天的实际疲劳还没有记录' : '个人日程负荷摘要' }}</strong>
         <span v-if="fatigueSurveyPending">完成一项个人日程后，记录你的真实感受可以帮助模型逐步校准。</span>
         <span v-else>预计 {{ fatigueSummary?.predictedScore ?? 0 }} 分（占上限 {{ predictedPercent }}%）· 个人完成 {{ completedScoreValue }} 分<template v-if="fatigueSummary?.trackingEnabled"> · 团队完成 {{ loadToScore(fatigueSummary?.teamCompletedLoad) }} 分 · 合计 {{ loadToScore(fatigueSummary?.totalCompletedLoad) }} 分</template> · {{ fatigueSummary?.modelStage === 'default' ? '默认模型' : fatigueSummary?.modelStage || '校准中' }}</span>
@@ -465,6 +477,9 @@ function openSchedules() {
       </div>
     </section>
 
+    <CatHouse v-if="store.profile" :uid="store.profile.id" :request="store.request" :zone="store.profile.timezone||getDisplayTimezone()" :pose="todayPose(fatigueSummary,dateKeyInTimezone(nowTs,store.profile.timezone||getDisplayTimezone()))"/>
+    <PlanningAssistant :request="store.request" :tired="predictedPercent>=70" @updated="store.loadAll()"/>
+    <details style="grid-column:1/-1;margin-bottom:16px"><summary style="cursor:pointer;color:var(--ui-muted);margin-bottom:10px">今日文字建议与两周负荷分析</summary>
     <section :class="['ai-plan-section', { empty: !aiPlan, loading: aiLoadingPlan }]" @click="!aiPlan && loadAiPlan()">
       <span class="ai-plan-icon"><Sparkles :size="20" /></span>
       <div class="ai-plan-body">
@@ -484,12 +499,12 @@ function openSchedules() {
       <div class="arrange-head">
         <span class="ai-plan-icon"><Sparkles :size="20" /></span>
         <div>
-          <span>AI 排程建议</span>
+          <span>AI 排程建议 · 未来 14 天</span>
           <p v-if="arrangeResult && !arrangeResult.disabled && arrangeResult.highLoadDays?.length">高负荷日：{{ arrangeResult.highLoadDays.join('、') }}，建议优化以下安排</p>
-          <p v-else>基于你的疲劳系数与近期负荷给出安排优化</p>
+          <p v-else>按天分析待办量、紧急事项和预计负荷，仅向模型发送每日汇总</p>
         </div>
         <button class="plain-button" :disabled="arrangeLoading" @click="loadArrangeSuggestions">
-          {{ arrangeLoading ? '分析中...' : arrangeResult && !arrangeResult.disabled ? '重新分析' : '分析' }}
+          {{ arrangeLoading ? '分析中…' : arrangeResult && !arrangeResult.disabled ? '重新分析' : 'AI 分析' }}
         </button>
       </div>
 
@@ -498,7 +513,40 @@ function openSchedules() {
         <span>{{ arrangeDisabledLabel(arrangeResult) }}</span>
       </div>
 
-      <template v-else-if="arrangeResult && arrangeResult.suggestions?.length">
+      <div v-else-if="arrangeResult?.source==='empty'" class="arrange-empty">
+        <span>未来 14 天没有待处理的个人工作日程，未调用 AI。</span>
+        <button class="plain-button" @click="openCreateSchedule">新建日程</button>
+      </div>
+      <div v-else-if="arrangeResult?.days" class="fortnight" aria-live="polite">
+        <div v-if="arrangeResult.error" role="alert" class="arrange-disabled">
+          <AlertTriangle :size="16"/>{{ arrangeResult.error }}。以下仅为系统统计和规则建议。
+        </div>
+        <div v-if="arrangeResult.source==='ai'" class="ai-reading">
+          <strong>AI 分析 · {{ arrangeResult.model }}</strong>
+          <p>{{ arrangeResult.summary }}</p>
+        </div>
+        <strong>共 {{ arrangeResult.pendingCount }} 项待办 · {{ arrangeResult.highLoadDays?.length }} 天负荷偏高</strong>
+        <div class="load-days" aria-label="选择日期查看日程">
+          <button v-for="day in arrangeResult.days" :key="day.date" type="button"
+            :aria-pressed="selectedDay===day.date" :class="{heavy:day.score>=75}" @click="selectedDay=day.date"
+            :aria-label="day.date+'，'+day.count+' 项待办，预计负荷 '+day.score+' 分'">
+            <span>{{ day.score }}</span>
+            <span class="load-track"><i :style="{height:Math.max(3,day.score)+'%'}"/></span>
+            {{ day.date.slice(5).replace('-','/') }}
+          </button>
+        </div>
+        <div v-if="selectedLoad" class="day-focus">
+          <strong>{{ selectedDay }}{{ selectedDay===arrangeResult.focusDate?' · AI 关注日':'' }}</strong>
+          <span>{{ selectedLoad.count }} 项待办 · {{ selectedLoad.urgent }} 项紧急 · 已知时长 {{ selectedLoad.minutes }} 分钟</span>
+          <button v-for="entry in selectedItems" :key="entry.id" type="button" @click="goSchedule(entry.id)">
+            <span>{{ entry.urgent?'紧急 · ':'' }}{{ entry.title }}</span>
+            <span>{{ entry.minutes?entry.minutes+' 分钟':'时长未填' }} ›</span>
+          </button>
+          <button v-if="!selectedLoad.count" type="button" @click="openCreateSchedule">新建日程</button>
+        </div>
+      </div>
+      <template v-if="arrangeResult?.suggestions?.length">
+        <p class="arrange-hint">系统规则建议 · 请核对固定时间和截止日期</p>
         <ul class="arrange-list">
           <li v-for="(item, index) in arrangeResult.suggestions" :key="index">
             <span :class="['arrange-type', item.type]">{{ item.type === 'reschedule' ? '调整日期' : item.type === 'reorder' ? '调整顺序' : '拆分任务' }}</span>
@@ -531,8 +579,7 @@ function openSchedules() {
               <template v-else>
                 <strong>{{ item.title }}</strong>
                 <span class="arrange-reason">{{ item.reason }}</span>
-                <button class="plain-button arrange-apply" disabled :title="arrangeActionState(item, index).reason">应用到草稿</button>
-                <span class="arrange-action-note">{{ arrangeActionState(item, index).reason }}</span>
+                <button v-if="item.scheduleId" class="plain-button arrange-apply" @click="goSchedule(item.scheduleId)">查看日程</button>
               </template>
             </div>
           </li>
@@ -540,12 +587,9 @@ function openSchedules() {
         <p class="arrange-hint">建议不会自动写入日程。点击“应用到草稿”后仍需确认保存；数据不足的建议会保持禁用并说明原因。</p>
       </template>
 
-      <div v-else-if="arrangeResult && !arrangeResult.disabled && !arrangeResult.suggestions?.length" class="arrange-empty">
-        <Check :size="16" />
-        <span>当前两周的负荷分布比较均衡，暂无需要调整的安排，继续保持节奏。</span>
-      </div>
     </section>
 
+    </details>
     <div v-if="reorderDraft" class="modal-backdrop" @click.self="closeReorderDraft">
       <section class="modal-panel ai-reorder-modal" role="dialog" aria-modal="true" aria-labelledby="ai-reorder-title">
         <div class="modal-head">
@@ -735,3 +779,22 @@ function openSchedules() {
     </div>
   </section>
 </template>
+
+<style scoped>
+.fortnight,.day-focus {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;font-size:13px;line-height:1.6}
+.fortnight {margin-top:16px}
+.ai-reading {white-space:pre-line;overflow-wrap:anywhere}
+.ai-reading strong {color:var(--primary)}
+.load-days {display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:4px}
+.load-days button {display:grid;justify-items:center;gap:5px;font-size:11px;color:var(--muted);padding:6px 0;min-width:0;background:none;border:1px solid transparent;border-radius:8px}
+.load-days button[aria-pressed=true] {background:var(--surface);color:var(--primary);border-color:var(--primary)}
+.load-track {display:flex;align-items:end;width:13px;border-radius:4px;background:var(--border-soft);height:48px}
+.load-track i {width:100%;border-radius:4px;background:var(--primary)}
+.heavy .load-track i {background:var(--warning,#b05c21)}
+.day-focus {background:var(--surface);padding:12px;border-radius:10px;gap:4px}
+.day-focus>span {color:var(--muted)}
+.day-focus button {display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;color:var(--primary);padding:8px 0;background:none;border:none;border-top:1px solid var(--border-soft);font:inherit}
+.day-focus button span:first-child {overflow-wrap:anywhere}
+.day-focus button span:last-child {flex-shrink:0}
+@media(max-width:900px){.load-days{grid-template-columns:repeat(7,minmax(0,1fr))}}
+</style>

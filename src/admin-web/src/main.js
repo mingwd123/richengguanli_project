@@ -5,6 +5,7 @@ import 'element-plus/dist/index.css'
 import App from './App.vue'
 import router from './router'
 import './style.css'
+import '../../web-user/src/ui-foundations.css'
 
 const app = createApp(App)
 app.use(createPinia())

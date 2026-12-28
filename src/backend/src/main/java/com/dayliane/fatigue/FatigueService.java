@@ -374,6 +374,7 @@ public class FatigueService {
         // P10：先构造统一的周期任务集合，分子分母都从同一集合派生，跨周期完成不会让完成率超过 100%。
         Map<Long, LocalDate> plannedDateByTask = new LinkedHashMap<>();
         Map<Long, LocalDate> completedDateByTask = new LinkedHashMap<>();
+        int[] completionHours = new int[4];
         Set<Long> cancelledTaskIds = new LinkedHashSet<>();
         for (Map<String, Object> schedule : schedulesForUser(userId)) {
             long taskId = number(schedule.get("id"), 0L);
@@ -382,6 +383,10 @@ public class FatigueService {
             LocalDate completedDate = "completed".equals(status) ? scheduleCompletionDate(schedule, zone) : null;
             plannedDateByTask.put(taskId, plannedDate);
             if (completedDate != null) completedDateByTask.put(taskId, completedDate);
+            if (completedDate != null && !completedDate.isBefore(from) && !completedDate.isAfter(to)
+                    && schedule.get("completedAt") instanceof Timestamp at) {
+                completionHours[at.toInstant().atZone(zone).getHour() / 6]++;
+            }
             if ("cancelled".equals(status)) cancelledTaskIds.add(taskId);
             if (plannedDate != null && !plannedDate.isBefore(from) && !plannedDate.isAfter(to) && !"cancelled".equals(status)) {
                 int level = (int) number(schedule.get("fatigueLevel"), 3);
@@ -389,7 +394,7 @@ public class FatigueService {
                 plannedByDate.merge(plannedDate, weight, BigDecimal::add);
             }
             if (completedDate != null && !completedDate.isBefore(from) && !completedDate.isAfter(to)
-                    && !Boolean.TRUE.equals(schedule.get("progressTrackingEnabled"))) {
+                    && !Boolean.TRUE.equals(schedule.get("progressTrackingEnabled")) && hasCompletionWeight(schedule)) {
                 // 每日进度任务的完成负荷按 progress_date 归集，完成日不再补写整项完成负荷。
                 int completedLevel = (int) number(schedule.get("completedFatigueLevel"), number(schedule.get("fatigueLevel"), 3));
                 BigDecimal completedWeight = decimal(schedule.get("completedFatigueWeight"), BigDecimal.valueOf(defaultWeight(completedLevel)));
@@ -438,6 +443,8 @@ public class FatigueService {
                 },
                 userId, from, to);
 
+        var recoveries = Recovery.entries(jdbc,userId,zone,from,to).stream()
+                .collect(java.util.stream.Collectors.groupingBy(Recovery.Entry::localDate));
         List<Map<String, Object>> trend = new ArrayList<>();
         BigDecimal sumPlanned = BigDecimal.ZERO;
         BigDecimal sumCompleted = BigDecimal.ZERO;
@@ -466,6 +473,7 @@ public class FatigueService {
             row.put("totalCompletedLoad", scale(completed.add(team)));
             row.put("predictedScore", predicted);
             row.put("surveyScore", surveyScore);
+            addRecovery(row,recoveries.getOrDefault(day,List.of()),capacity);
             trend.add(row);
 
             sumPlanned = sumPlanned.add(planned);
@@ -500,6 +508,7 @@ public class FatigueService {
         summary.put("personalProgressCompletedLoad", scale(sumProgressLoad));
         summary.put("teamCompletedLoad", scale(sumTeam));
         summary.put("totalCompletedLoad", scale(sumCompleted.add(sumTeam)));
+        summary.put("completionHours", completionHours);
         summary.put("personalScheduleCount", personalScheduleCount);
         summary.put("personalCompletedCount", personalCompletedCount);
         // P10：分子必须来自分母同一集合；出现分子大于分母时返回 null 而不是截断成 100%。
@@ -566,7 +575,7 @@ public class FatigueService {
         // Survey deletion also removes the user's team completion fatigue snapshots.
         // Keep completed_at so the task history remains auditable; only fatigue data is deleted.
         int clearedTeamSnapshots = jdbc.update(
-                "update team_task_assignee set completed_fatigue_level=null,completed_fatigue_weight=null " +
+                "update team_task_assignee set completed_fatigue_level=null,completed_fatigue_weight=null,completed_fatigue_weight_snapshot=null " +
                         "where user_id=? and (completed_fatigue_level is not null or completed_fatigue_weight is not null)",
                 userId);
         resetModelState(userId);
@@ -779,6 +788,25 @@ public class FatigueService {
         return result;
     }
 
+    /** Aggregate the entire draft before projecting each day's score. No schedule or summary is saved. */
+    @Transactional
+    public List<Map<String, Object>> previewAdditions(long userId, Map<LocalDate, List<Integer>> levels) {
+        ensureProfile(userId);
+        Map<String, Object> profile = profileRow(userId);
+        if (!trackingEnabled(profile)) return List.of();
+        ZoneId zone = userZone(userId);
+        List<Map<String, Object>> result = new ArrayList<>();
+        levels.forEach((date, dayLevels) -> {
+            Map<String, Object> daily = dailyResult(userId, date, zone, profile, number(profile.get("dataRevision"), 0L), false);
+            BigDecimal added = dayLevels.stream().map(level -> weightFor(profile, level))
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            result.add(Map.of("date", date.toString(), "before", fatigueProjection(daily).get("predictedScore"),
+                    "after", projection(decimal(daily.get("plannedLoad")).add(added),
+                            decimal(profile.get("capacity75"), DEFAULT_CAPACITY)).get("predictedScore")));
+        });
+        return result;
+    }
+
     @Transactional
     public Map<String, Object> preview(long userId, Map<String, Object> req) {
         ensureProfile(userId);
@@ -813,11 +841,11 @@ public class FatigueService {
             BigDecimal afterLoad = decimal(beforeDaily.get("plannedLoad"));
             BigDecimal removedWeight = BigDecimal.ZERO;
             BigDecimal addedWeight = BigDecimal.ZERO;
-            if (existing != null && !"cancelled".equals(existing.get("status")) && date.equals(oldDate)) {
+            if (existing != null && existing.get("recoveryType")==null && !"cancelled".equals(existing.get("status")) && date.equals(oldDate)) {
                 removedWeight = weightFor(profile, (int) number(existing.get("fatigueLevel"), 3));
                 afterLoad = afterLoad.subtract(removedWeight);
             }
-            if (proposed != null && !"cancelled".equals(proposed.get("status")) && date.equals(proposedDate)) {
+            if (proposed != null && Recovery.type(req.getOrDefault("recoveryType", existing == null ? null : existing.get("recoveryType"))) == null && !"cancelled".equals(proposed.get("status")) && date.equals(proposedDate)) {
                 addedWeight = weightFor(profile, (int) number(proposed.get("fatigueLevel"), 3));
                 afterLoad = afterLoad.add(addedWeight);
             }
@@ -914,7 +942,7 @@ public class FatigueService {
         deleted += jdbc.update("delete from fatigue_alert_log where local_date<?", cutoff);
         // Retention applies to fatigue snapshots as well, while preserving completion history.
         deleted += jdbc.update(
-                "update team_task_assignee set completed_fatigue_level=null,completed_fatigue_weight=null " +
+                "update team_task_assignee set completed_fatigue_level=null,completed_fatigue_weight=null,completed_fatigue_weight_snapshot=null " +
                         "where completed_at is not null and completed_at<? and " +
                         "(completed_fatigue_level is not null or completed_fatigue_weight is not null)",
                 cutoffTimestamp);
@@ -1021,6 +1049,55 @@ public class FatigueService {
         return profileResponse(profileRow(userId));
     }
 
+    private static void addRecovery(Map<String,Object> result, List<Recovery.Entry> entries, BigDecimal capacity) {
+        BigDecimal load = Recovery.load(entries);
+        result.put("recoveryLoad",load);
+        result.put("reliefScore",scoreOfLoad(load,capacity));
+        result.put("recoveryCount",entries.size());
+        result.put("recoveryMinutes",entries.stream().mapToInt(Recovery.Entry::minutes).sum());
+    }
+
+    /** Only coarse scheduling signals go to the daily planner, never recovery notes or self-ratings. */
+    public Map<String,Object> planningSignals(long userId) {
+        Map<String,Object> today = daily(userId);
+        if (!Boolean.TRUE.equals(today.get("trackingEnabled"))) return Map.of();
+        LocalDate date = LocalDate.parse(today.get("localDate").toString());
+        int breaks = Recovery.entries(jdbc,userId,userZone(userId),date.minusDays(6),date).size();
+        List<Integer> scores = jdbc.query("select predicted_score from fatigue_daily_summary where user_id=? and local_date between ? and ?",
+                (rs,i)->rs.getInt(1),userId,date.minusDays(2),date);
+        boolean suggestBreak = breaks == 0 && scores.size() == 3 && scores.stream().mapToInt(Integer::intValue).sum() >= 210;
+        return Map.of("highLoad",number(today.get("predictedScore"),0)>=70,"prioritizeBreak",suggestBreak,
+                "breaksTaken",today.get("recoveryCount"));
+    }
+
+    public List<Recovery.Entry> recoveries(long userId, String from, String to) {
+        ZoneId zone=userZone(userId);
+        LocalDate end=to==null ? LocalDate.now(zone) : parseDate(to,"dateTo");
+        LocalDate start=from==null ? end : parseDate(from,"dateFrom");
+        if (start.isAfter(end) || start.plusDays(90).isBefore(end)) throw new BusinessException(400,"请选择 91 天以内的日期范围");
+        return Recovery.entries(jdbc,userId,zone,start,end);
+    }
+
+    @Transactional
+    public Map<String,Object> logRecovery(long userId, Map<String,Object> body) {
+        LocalDate today=LocalDate.now(userZone(userId));
+        LocalDate date=parseDate(Objects.toString(body.get("localDate"),today.toString()),"localDate");
+        String type=Recovery.type(body.get("type"));
+        if (type==null || date.isAfter(today) || date.isBefore(today.minusDays(1)))
+            throw new BusinessException(400,"请选择恢复活动，仅可补记今天或昨天");
+        if (!(body.get("minutes") instanceof Integer minutes) || minutes<1 || minutes>1440)
+            throw new BusinessException(400,"时长需为 1 至 1440 分钟的整数");
+        jdbc.update("insert into fatigue_recovery(user_id,local_date,recovery_type,minutes) values(?,?,?,?)",userId,date,type,minutes);
+        return daily(userId,date);
+    }
+
+    @Transactional
+    public Map<String,Object> removeRecovery(long userId,long id) {
+        if (jdbc.update("update fatigue_recovery set deleted_at=utc_timestamp() where user_id=? and id=? and deleted_at is null",userId,id)!=1)
+            throw new BusinessException(404,"未找到恢复记录");
+        return Map.of("id",id);
+    }
+
     private Map<String, Object> dailyResult(long userId, LocalDate date, ZoneId zone,
                                             Map<String, Object> profile, long revision, boolean persist) {
         List<Map<String, Object>> schedules = schedulesForUser(userId);
@@ -1052,7 +1129,7 @@ public class FatigueService {
                 completedCount++;
                 // 每日进度任务在达到 100% 时按进度日分别结算负荷，完成日不再补写整项完成负荷，
                 // 避免与 schedule_progress_daily 的当日负荷重复累计。
-                if (!Boolean.TRUE.equals(schedule.get("progressTrackingEnabled"))) {
+                if (!Boolean.TRUE.equals(schedule.get("progressTrackingEnabled")) && hasCompletionWeight(schedule)) {
                     int completedLevel = (int) number(schedule.get("completedFatigueLevel"), number(schedule.get("fatigueLevel"), 3));
                     BigDecimal completedWeight = decimal(schedule.get("completedFatigueWeight"), BigDecimal.valueOf(defaultWeight(completedLevel)));
                     completed = completed.add(completedWeight);
@@ -1111,6 +1188,7 @@ public class FatigueService {
         result.put("limitScore", FatigueModelCalibrator.LIMIT_SCORE);
         result.put("capacity75", scale(capacity));
         result.put("level", thresholdBand(predicted));
+        addRecovery(result, Recovery.entries(jdbc,userId,zone,date,date), capacity);
         result.put("actualLoadScore", actualLoadScore);
         result.put("actualLevel", thresholdBand(actualLoadScore));
         result.put("modelStage", profile.get("modelStage"));
@@ -1395,8 +1473,13 @@ public class FatigueService {
     }
 
     private Map<String, Object> profileRow(long userId) {
+        return profileRow(userId, false);
+    }
+
+    private Map<String, Object> profileRow(long userId, boolean currentRead) {
         try {
-            return jdbc.queryForObject("select user_id userId,level_1_weight level1Weight,level_2_weight level2Weight,level_3_weight level3Weight,level_4_weight level4Weight,level_5_weight level5Weight,capacity_75 capacity75,model_stage modelStage,valid_survey_days validSurveyDays,algorithm_version algorithmVersion,fatigue_tracking_enabled fatigueTrackingEnabled,fatigue_alert_enabled fatigueAlertEnabled,survey_enabled surveyEnabled,survey_time surveyTime,capacity_locked capacityLocked,initial_capacity_source initialCapacitySource,data_revision dataRevision,last_calibrated_at lastCalibratedAt,last_weight_calibrated_at lastWeightCalibratedAt,survey_snoozed_until surveySnoozedUntil,survey_skipped_date surveySkippedDate,alert_suppressed_date alertSuppressedDate,alert_suppressed_band alertSuppressedBand from user_fatigue_profile where user_id=?",
+            return jdbc.queryForObject("select user_id userId,level_1_weight level1Weight,level_2_weight level2Weight,level_3_weight level3Weight,level_4_weight level4Weight,level_5_weight level5Weight,capacity_75 capacity75,model_stage modelStage,valid_survey_days validSurveyDays,algorithm_version algorithmVersion,fatigue_tracking_enabled fatigueTrackingEnabled,fatigue_alert_enabled fatigueAlertEnabled,survey_enabled surveyEnabled,survey_time surveyTime,capacity_locked capacityLocked,initial_capacity_source initialCapacitySource,data_revision dataRevision,last_calibrated_at lastCalibratedAt,last_weight_calibrated_at lastWeightCalibratedAt,survey_snoozed_until surveySnoozedUntil,survey_skipped_date surveySkippedDate,alert_suppressed_date alertSuppressedDate,alert_suppressed_band alertSuppressedBand from user_fatigue_profile where user_id=?"
+                    + (currentRead ? " for update" : ""),
                     (rs, i) -> {
                         Map<String, Object> row = new LinkedHashMap<>();
                         row.put("userId", rs.getLong("userId"));
@@ -1427,6 +1510,9 @@ public class FatigueService {
                         return row;
                     }, userId);
         } catch (EmptyResultDataAccessException ex) {
+            // Another first-login request may have created the profile after MySQL took
+            // this transaction's snapshot. Retry only a miss using a current read.
+            if (!currentRead) return profileRow(userId, true);
             throw new BusinessException(404, "fatigue profile not found");
         }
     }
@@ -1447,20 +1533,25 @@ public class FatigueService {
     }
 
     private List<Map<String, Object>> schedulesForUser(long userId) {
-        return jdbc.query("select id,title,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,progress_tracking_enabled progressTrackingEnabled,progress_completed_date progressCompletedDate,expected_minutes expectedMinutes,fatigue_level_source fatigueLevelSource from schedule where user_id=? and deleted_at is null",
+        return jdbc.query("select id,recovery_type recoveryType,title,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,source_team_task_id sourceTeamTaskId,progress_tracking_enabled progressTrackingEnabled,progress_completed_date progressCompletedDate,expected_minutes expectedMinutes,fatigue_level_source fatigueLevelSource from schedule where user_id=? and deleted_at is null and recovery_type is null",
                 (rs, i) -> scheduleRow(rs), userId);
     }
 
     private Map<String, Object> scheduleForUser(long scheduleId, long userId) {
-        List<Map<String, Object>> rows = jdbc.query("select id,title,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,progress_tracking_enabled progressTrackingEnabled,progress_completed_date progressCompletedDate,expected_minutes expectedMinutes,fatigue_level_source fatigueLevelSource from schedule where id=? and user_id=? and deleted_at is null",
+        List<Map<String, Object>> rows = jdbc.query("select id,recovery_type recoveryType,title,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,source_team_task_id sourceTeamTaskId,progress_tracking_enabled progressTrackingEnabled,progress_completed_date progressCompletedDate,expected_minutes expectedMinutes,fatigue_level_source fatigueLevelSource from schedule where id=? and user_id=? and deleted_at is null",
                 (rs, i) -> scheduleRow(rs), scheduleId, userId);
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private static boolean hasCompletionWeight(Map<String, Object> schedule) {
+        return schedule.get("sourceTeamTaskId") == null || schedule.get("completedFatigueWeight") != null;
     }
 
     private static Map<String, Object> scheduleRow(ResultSet rs) throws SQLException {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("id", rs.getLong("id"));
         item.put("title", rs.getString("title"));
+        item.put("recoveryType", rs.getString("recoveryType"));
         item.put("timeType", rs.getString("timeType"));
         item.put("startTime", rs.getTimestamp("startTime"));
         item.put("endTime", rs.getTimestamp("endTime"));
@@ -1471,6 +1562,7 @@ public class FatigueService {
         item.put("completedAt", rs.getTimestamp("completedAt"));
         item.put("completedFatigueLevel", rs.getObject("completedFatigueLevel"));
         item.put("completedFatigueWeight", rs.getBigDecimal("completedFatigueWeight"));
+        item.put("sourceTeamTaskId", rs.getObject("sourceTeamTaskId"));
         item.put("progressTrackingEnabled", rs.getBoolean("progressTrackingEnabled"));
         item.put("expectedMinutes", rs.getObject("expectedMinutes") == null ? null : rs.getInt("expectedMinutes"));
         item.put("fatigueLevelSource", rs.getString("fatigueLevelSource"));

@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { BellRing, History, Keyboard, Layers2, ListTodo, Pin, Power, Search, SunMoon, Timer, X } from 'lucide-vue-next'
+import { petEnabled,petError,petBusy,petOptions,hiddenUntil,restorePet } from '../services/catPet'
+import { useAppStore } from '@web/stores/app'
+import { Cat, BellRing, History, Keyboard, Layers2, ListTodo, Pin, Power, Search, SunMoon, Timer, X } from 'lucide-vue-next'
 import { useDesktopShell } from '../stores/desktopShell'
+import { version } from '../../package.json'
 import { useFocus } from '../stores/focus'
 
 const shell = useDesktopShell()
+const store = useAppStore()
 const focus = useFocus()
 
 const shortcutDraft = ref(shell.globalShortcut.value)
@@ -42,7 +46,7 @@ async function applySearchShortcut() {
   <aside v-if="shell.settingsOpen.value" class="desktop-preferences" aria-label="桌面偏好">
     <header>
       <div>
-        <p>DESKTOP</p>
+        <p>Dayliane 桌面端 · v{{ version }}</p>
         <h2>桌面偏好</h2>
       </div>
       <button class="desktop-preference-close" title="关闭" aria-label="关闭" @click="shell.closeSettings"><X :size="16" /></button>
@@ -66,6 +70,21 @@ async function applySearchShortcut() {
       </label>
     </section>
 
+    <section class="desktop-preference-row">
+      <span class="desktop-preference-icon"><Cat :size="17"/></span>
+      <div><strong>桌面猫猫</strong><small>{{ petError || (!store.profile?'登录后可开启':'拖动小圆点移动，展开菜单可专注和休息') }}</small></div>
+      <label class="desktop-switch">
+        <input type="checkbox" v-model="petEnabled" aria-label="桌面猫猫" :disabled="!store.profile||!shell.runningInTauri.value||petBusy"/>
+        <span></span>
+      </label>
+    </section>
+    <section v-if="petEnabled" class="desktop-preference-slider pet-options">
+      <button v-if="hiddenUntil" @click="restorePet">立即显示猫猫</button>
+      <label>桌宠大小 · {{petOptions.percent}}% <input v-model.number="petOptions.percent" type="range" min="75" max="200" step="5"/></label>
+      <label><input type="checkbox" v-model="petOptions.passthrough"/> 鼠标穿透 · 在这里取消可恢复互动</label>
+      <label><input type="checkbox" v-model="petOptions.autoHide"/> 同屏应用全屏时自动隐藏</label>
+      <label><input type="checkbox" v-model="petOptions.walk"/> 靠近桌面底部时偶尔散步</label>
+    </section>
     <section class="desktop-preference-row">
       <span class="desktop-preference-icon"><ListTodo :size="17" /></span>
       <div><strong>悬浮迷你待办</strong><small>置顶小窗常驻显示今日待办</small></div>
@@ -165,10 +184,10 @@ async function applySearchShortcut() {
           </select>
         </label>
       </div>
-      <div class="desktop-preference-row compact">
+      <div class="desktop-preference-row compact focus-mute">
         <div><strong>专注时暂停提醒通知</strong><small>工作段期间不弹原生提醒</small></div>
         <label class="desktop-switch">
-          <input :checked="focus.suppressNotifications.value" type="checkbox" @change="focus.setSuppressNotifications(($event.target as HTMLInputElement).checked)" />
+          <input aria-label="专注时暂停提醒通知" :checked="focus.suppressNotifications.value" type="checkbox" @change="focus.setSuppressNotifications(($event.target as HTMLInputElement).checked)" />
           <span></span>
         </label>
       </div>
@@ -194,3 +213,10 @@ async function applySearchShortcut() {
     </section>
   </aside>
 </template>
+
+<style scoped>
+.pet-options{display:grid;gap:10px;padding:12px 4px;font-size:13px}
+.pet-options label{display:flex;align-items:center;gap:8px}
+.pet-options input{accent-color:#128772}
+.pet-options input[type=range]{flex:1;min-width:0}
+</style>

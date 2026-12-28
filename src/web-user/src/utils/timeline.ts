@@ -9,7 +9,7 @@ import type {
 export type TimelineItemLike = Pick<Partial<TimelineItem>,
   'sourceType' | 'kind' | 'status' | 'assignStatus' | 'startTime' | 'endTime' | 'deadlineTime' | 'sortAt'
 > & {
-  timeType?: TimeType
+  timeType?: TimeType | null
   createdAt?: string
 }
 

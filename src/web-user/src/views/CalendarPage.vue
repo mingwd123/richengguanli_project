@@ -29,9 +29,9 @@ const selectedDayItems = computed(() => {
     })
     .map((item: any) => ({
       ...item,
-      typeLabel: item.sourceType === 'team_task' ? '团队任务' : timeTypeLabel(item.timeType),
-      timeDisplay: formatTime(primaryTime(item)),
-      countdownText: countdown(primaryTime(item), item.sourceType === 'schedule' ? item.timeType : undefined)
+      typeLabel: item.sourceType === 'team_task' && !item.timeType ? '团队任务' : timeTypeLabel(item.timeType),
+      timeDisplay: item.timeType === 'duration_task' ? `${formatTime(item.startTime)} 至 ${formatTime(item.endTime || item.deadlineTime)}` : formatTime(primaryTime(item)),
+      countdownText: countdown(primaryTime(item), item.timeType || undefined)
     }))
 })
 
@@ -90,6 +90,7 @@ function goDetail(item: any) {
           <div :class="['cal-tl-card', item.sourceType === 'team_task' ? 'cal-card-team' : 'cal-card-schedule']">
             <div class="cal-tl-card-top">
               <span :class="['cal-type-chip', item.sourceType === 'team_task' ? 'chip-team' : 'chip-schedule']">{{ item.typeLabel }}</span>
+              <span v-if="item.teamScheduleBadge" class="cal-type-chip chip-team">团队</span>
               <span class="cal-source-name">{{ item.sourceType === 'team_task' ? (item.teamName || '团队任务') : (item.groupName || '个人日程') }}</span>
             </div>
             <strong class="cal-tl-title">{{ item.title }}</strong>

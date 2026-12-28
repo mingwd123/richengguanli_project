@@ -33,12 +33,25 @@ class MySqlFlywayMigrationPathTests {
             assertThat(throughVersion22.info().current().getVersion().getVersion()).isEqualTo("22");
 
             Flyway throughLatest = flyway(databaseUrl, username, password, null);
-            // V23–V32 共 10 个迁移（V30 admin_observability、V31 admin_workflows、V32 fatigue duration 加入后需同步此处计数）。
-            assertThat(throughLatest.migrate().migrationsExecuted).isEqualTo(11);
-            assertThat(throughLatest.info().current().getVersion().getVersion()).isEqualTo("33");
+            assertThat(throughLatest.migrate().migrationsExecuted).isEqualTo(19);
+            assertThat(throughLatest.info().current().getVersion().getVersion()).isEqualTo("41");
 
             JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(databaseUrl, username, password));
+            assertThat(jdbc.queryForObject("select enabled from community_setting where id=1", Boolean.class)).isFalse();
+            assertThat(columnCount(jdbc, database, "community_import", "schedule_ids")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "community_comment", "reply_to")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "community_post", "featured")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "community_report", "subject_id")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "community_case", "subject_id")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "community_image", "review_state")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "community_report_image", "image_data")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "team_task", "time_type")).isEqualTo(1);
             assertThat(columnCount(jdbc, database, "team_task_assignee", "completed_fatigue_weight")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "team_task_assignee", "completed_fatigue_weight_snapshot")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "schedule", "active_team_task_id")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "schedule", "source_type")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "schedule", "source_team_task_id")).isEqualTo(1);
+            assertThat(columnCount(jdbc, database, "schedule", "follow_team_time")).isEqualTo(1);
             assertThat(columnCount(jdbc, database, "schedule", "rrule")).isEqualTo(1);
             assertThat(columnCount(jdbc, database, "user", "subscribe_token")).isEqualTo(1);
             assertThat(columnCount(jdbc, database, "user", "ai_record_enabled")).isEqualTo(1);

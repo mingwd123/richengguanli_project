@@ -1,0 +1,75 @@
+/* Shared by Web, desktop, mobile and admin. Existing theme variables supply contrast. */
+:root, [data-theme] {
+  --ui-accent: var(--primary-strong, var(--brand-strong, var(--admin-primary, #08766e)));
+  --ui-paper: var(--card, var(--surface, var(--admin-surface, #fff)));
+  --ui-muted: var(--muted-strong, var(--text-secondary, var(--admin-muted, #516a68)));
+  --ui-line: var(--border, var(--admin-border, #cfdfdd));
+  --ui-soft: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-paper));
+  --ui-corner: 14px;
+  --ui-field: 9px;
+  --ui-gutter: clamp(12px, 2vw, 20px);
+  --ui-control: 40px;
+}
+#app :is(button, a, select, textarea, input, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 2px;
+}
+#app :where(input:not([type=range],[type=checkbox],[type=radio],[type=color],[type=file]),select,textarea) {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+#app :is(.modal-panel, .detail-modal, .el-dialog, .action-sheet, .quick-modal-panel, .desktop-preferences) {
+  border-radius: var(--ui-corner);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-line) transparent;
+}
+#app :is(.modal-panel:not(.personal-editor), .detail-modal, .quick-modal-panel) {
+  max-height: calc(100dvh - 48px - var(--safe-bottom, 0px));
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+#app :is(.modal-panel,.quick-editor,.form-card,.user-edit-form,.settings-card,.recovery-panel,.recovery-picker)
+  :is(input[type=text],input[type=password],input[type=email],input[type=datetime-local],input[type=number],input:not([type]),select) {
+  border-radius: var(--ui-field);
+  min-height: var(--ui-control);
+  min-width: 0;
+}
+#app :is(.form-actions, .modal-actions, .card-actions) { flex-wrap:wrap; row-gap:8px }
+#app :is(.form-actions,.modal-actions,.quick-editor-actions) button { min-height: var(--ui-control); border-radius:var(--ui-field) }
+#app :is(.stat-card,.list-card,.table-card,.timeline-panel,.detail-panel,.settings-card,.form-card,.login-card,.group-panel) {border-radius:var(--ui-corner)}
+#app :is(.quick-empty-state,.empty-state,.state-block) {overflow-wrap:anywhere;text-align:center;color:var(--ui-muted)}
+#app .recovery-badge {
+  display:inline-flex; align-items:center; width:fit-content; max-width:100%;
+  border-radius:8px; font-size:12px; font-weight:600; padding:4px 8px;
+  background:var(--ui-soft);color:var(--ui-accent);
+}
+@media(max-width:600px) {
+  :root {--ui-control:44px}
+  #app :is(.modal-panel,.quick-editor,.form-card,.user-edit-form) {min-width:0}
+  #app :is(.modal-panel,.quick-editor,.user-edit-form) :is(fieldset,label,form) {min-width:0;overflow-wrap:anywhere}
+  #app :is(.modal-panel,.user-edit-form) .form-actions button {flex:1 1 auto}
+  #app :is(.modal-panel,.user-edit-form) .level-form-grid {grid-template-columns:minmax(0,1fr)}
+  #app .action-sheet {max-height:calc(90dvh - var(--safe-top,0px));overflow:auto}
+}
+@media(prefers-reduced-motion:reduce) {
+  #app *, #app *::before, #app *::after {animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
+
+#app :is(.modal-panel,.quick-editor,.user-edit-form,.form-card) :is(label,fieldset) { min-inline-size:0; }
+#app .modal-panel:not(.personal-editor) .form-actions {
+  position:sticky; bottom:0; z-index:1; margin:0;
+  padding:12px 0; background:var(--ui-paper); border-top:1px solid var(--ui-line);
+}
+#app .modal-panel:not(.personal-editor) form :is(input,textarea,select) {scroll-margin-bottom:80px}
+#app :is(.table-card,.list-card,.group-panel,.timeline-panel,.detail-panel) {min-width:0}
+#app :is(.detail-panel,.timeline-panel,.card,.quick-detail-hero,.stat-card) :is(h1,h2,h3,strong) {overflow-wrap:anywhere}
+#app .quick-empty-state {border-radius:var(--ui-corner);background:var(--ui-soft)}
+#app .quick-editor :is(input,select,textarea) {font-size:14px}
+#app :is(.detail-modal,.modal-panel,.quick-editor,.form-card) textarea {border-radius:var(--ui-field)}
+@media (max-width:480px) {
+  #app :is(.modal-panel,.quick-editor,.form-card,.user-edit-form) :is(input,textarea,select) {font-size:16px}
+  #app .detail-modal .detail-grid {grid-template-columns:minmax(0,1fr)}
+  #app .modal-panel:not(.personal-editor) .form-actions {padding-bottom:var(--safe-bottom,8px)}
+}

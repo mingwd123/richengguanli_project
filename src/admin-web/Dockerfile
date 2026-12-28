@@ -3,6 +3,7 @@ WORKDIR /workspace/src/admin-web
 COPY src/admin-web/package*.json ./
 RUN npm ci
 COPY src/admin-web/ ./
+COPY src/web-user/src/ui-foundations.css /workspace/src/web-user/src/ui-foundations.css
 COPY src/web-user/image /workspace/src/web-user/image
 ARG VITE_API_BASE_URL=/api/v1
 ENV VITE_API_BASE_URL=$VITE_API_BASE_URL

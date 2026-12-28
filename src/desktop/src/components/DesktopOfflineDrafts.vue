@@ -33,7 +33,7 @@ function formatTime(iso: string) {
           </div>
           <div class="desktop-drafts-item-actions">
             <button class="icon-button" title="重试同步" :disabled="syncing" @click="retryDraft(draft.id)"><RefreshCw :size="16" /></button>
-            <button class="icon-button" title="删除草稿" @click="removeDraft(draft.id)"><Trash2 :size="16" /></button>
+            <button class="icon-button" title="删除草稿" :disabled="syncing" @click="removeDraft(draft.id)"><Trash2 :size="16" /></button>
           </div>
         </li>
       </ul>

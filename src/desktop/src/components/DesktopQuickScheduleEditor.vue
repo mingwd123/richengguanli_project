@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RecoveryControl from '@web/components/RecoveryControl.vue'
+import { useAppStore } from '@web/stores/app'
 import { computed, watch } from 'vue'
 import { BatteryMedium, CalendarClock, Flag, Gauge, Save, Sparkles, Timer, TriangleAlert } from 'lucide-vue-next'
 import type { ScheduleForm, TaskGroup, TimeType } from '@web/types'
@@ -6,12 +8,14 @@ import { canTrackDailyProgress } from '@web/utils/helpers'
 import RepeatRuleEditor from '@web/components/RepeatRuleEditor.vue'
 import DesktopQuickReminderPicker from './DesktopQuickReminderPicker.vue'
 
+const store=useAppStore()
 const props = defineProps<{
   groups: TaskGroup[]
   busy: boolean
   submitLabel: string
   reminderPresets: number[]
   timezone: string
+  recoveryLocked?: boolean
   repeatEnabled?: boolean
   aiEnabled?: boolean
   aiBusy?: boolean
@@ -86,7 +90,12 @@ watch(canTrackProgress, (value) => {
       </select>
     </label>
 
-    <div class="quick-level-grid" :class="{ minimal: props.minimal }">
+    <RecoveryControl v-if="!minimal || form.recoveryType" :form="form" :request="store.request" :locked="recoveryLocked"/>
+    <label v-if="!minimal" class="quick-editor-field">
+      <span>{{ form.recoveryType ? '恢复时长' : '预计投入' }}（分钟）</span>
+      <input v-model.number="form.expectedMinutes" type="number" min="1" max="1440" placeholder="选填，用于估算今天的剩余时间" />
+    </label>
+    <div v-if="!form.recoveryType" class="quick-level-grid" :class="{ minimal: props.minimal }">
       <fieldset class="quick-editor-field quick-level-field">
         <legend><TriangleAlert :size="14" />紧急度</legend>
         <div class="quick-level-options">
@@ -118,9 +127,9 @@ watch(canTrackProgress, (value) => {
 
     <DesktopQuickReminderPicker v-if="!props.minimal" v-model="form.remindAt" :base-time="reminderBaseTime" :base-label="reminderBaseLabel" :presets="props.reminderPresets" :timezone="props.timezone" :disabled="busy" @error="emit('error', $event)" />
 
-    <RepeatRuleEditor v-if="props.repeatEnabled !== false && !props.minimal" v-model:rrule="form.rrule" v-model:excluded-dates="form.excludedDates" />
+    <RepeatRuleEditor v-if="!form.recoveryType && props.repeatEnabled !== false && !props.minimal" v-model:rrule="form.rrule" v-model:excluded-dates="form.excludedDates" />
 
-    <fieldset v-if="canTrackProgress && !props.minimal" class="quick-editor-field">
+    <fieldset v-if="!form.recoveryType && canTrackProgress && !props.minimal" class="quick-editor-field">
       <legend><Gauge :size="14" />每日进度</legend>
       <label class="quick-progress-toggle">
         <input v-model="form.progressTrackingEnabled" type="checkbox" />
@@ -136,6 +145,7 @@ watch(canTrackProgress, (value) => {
 
     <div v-if="!groups.length" class="quick-editor-warning">暂无个人分组，请在完整工作台中先创建分组。</div>
 
+    <slot />
     <footer class="quick-editor-actions">
       <button class="primary" :disabled="busy || props.aiBusy || !groups.length"><Save :size="16" />{{ busy ? '保存中...' : submitLabel }}</button>
     </footer>

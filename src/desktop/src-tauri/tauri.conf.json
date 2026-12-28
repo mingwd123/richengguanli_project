@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Dayliane",
-  "version": "2.2.1",
+  "version": "2.5.0",
   "identifier": "com.dayliane.desktop",
   "build": {
     "beforeDevCommand": "npm run dev -- --port 1420",
@@ -18,7 +18,8 @@
         "height": 800,
         "minWidth": 1024,
         "minHeight": 680,
-        "center": true,
+        "center": false,
+        "visible": false,
         "decorations": false,
         "transparent": true,
         "resizable": true,
@@ -32,6 +33,15 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese"],
+        "displayLanguageSelector": false
+      },
+      "wix": {
+        "language": "zh-CN"
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

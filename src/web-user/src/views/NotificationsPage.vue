@@ -12,6 +12,7 @@ const router = useRouter()
 const unreadCount = computed(() => store.today.unreadNotificationCount)
 
 const notificationTypeLabels: Record<string, string> = {
+  community: '社区互动',
   schedule_reminder: '日程提醒',
   team_task_assigned: '任务分配',
   team_task_status: '任务状态',

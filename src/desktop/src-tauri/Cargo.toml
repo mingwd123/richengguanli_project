@@ -1,6 +1,6 @@
 [package]
 name = "dayliane-desktop"
-version = "2.2.1"
+version = "2.5.0"
 description = "Dayliane desktop application"
 authors = ["Dayliane"]
 edition = "2021"

@@ -5,11 +5,14 @@ import { formatTime, isOverdue, primaryTime } from '@web/utils/helpers'
 import type { MyTask, Schedule } from '@web/types'
 import { miniTodosNavigate, startWindowDrag } from '../services/native'
 import { useDesktopShell } from '../stores/desktopShell'
+import { listen } from '@tauri-apps/api/event'
 
 const store = useAppStore()
 const shell = useDesktopShell()
 const loading = ref(false)
 let timer: ReturnType<typeof setInterval> | null = null
+let stopRefresh: (() => void) | undefined
+let disposed = false
 
 const MAX_ITEMS = 6
 
@@ -69,13 +72,38 @@ async function closeMini() {
 function applyTheme() {
   const theme = localStorage.getItem('dayliane_theme') || 'light'
   document.documentElement.dataset.theme = theme
+  document.documentElement.style.setProperty('--desktop-opacity-ratio',
+    String(Math.min(100, Math.max(78, Number(localStorage.getItem('dayliane_desktop_opacity')) || 96)) / 100))
 }
 
-onMounted(() => {
+function handleStorage(event: StorageEvent) {
+  applyTheme()
+  if (event.key === 'dayliane_token') {
+    // Each WebView owns its Pinia store while localStorage is shared.
+    store.token = event.newValue || ''
+    store.refreshToken = localStorage.getItem('dayliane_refresh_token') || ''
+    store.today = {
+      personalSchedules: [],
+      teamTasks: [],
+      unreadNotificationCount: 0,
+      groups: [],
+      fatigue: null,
+      hiddenAssignedTaskCount: 0,
+      hiddenCreatedTaskCount: 0,
+    }
+    void refresh()
+  }
+}
+
+onMounted(async () => {
   applyTheme()
   void refresh()
   timer = setInterval(refresh, 60_000)
   document.addEventListener('visibilitychange', onVisible)
+  window.addEventListener('storage', handleStorage)
+  const unlisten = await listen('desktop:today-updated', () => void refresh())
+  if (disposed) unlisten()
+  else stopRefresh = unlisten
 })
 
 function onVisible() {
@@ -86,8 +114,11 @@ function onVisible() {
 }
 
 onBeforeUnmount(() => {
+  disposed = true
   if (timer) clearInterval(timer)
   document.removeEventListener('visibilitychange', onVisible)
+  window.removeEventListener('storage', handleStorage)
+  stopRefresh?.()
 })
 </script>
 
@@ -125,8 +156,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  background: var(--card-bg, #ffffff);
-  color: var(--text-color, #1f2a2e);
+  background: var(--surface, #ffffff);
+  color: var(--text, #1f2a2e);
+  opacity: var(--desktop-opacity-ratio, .96);
   font-size: 13px;
   user-select: none;
   overflow: hidden;

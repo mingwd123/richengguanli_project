@@ -52,6 +52,12 @@ const router = createRouter({
           meta: { requiresAuth: true, title: '通知' },
         },
         {
+          path: 'community',
+          name: 'Community',
+          component: () => import('@/views/CommunityPage.vue'),
+          meta: { requiresAuth: true, title: '社区' },
+        },
+        {
           path: 'mine',
           name: 'Mine',
           component: () => import('@/views/MinePage.vue'),

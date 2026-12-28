@@ -242,7 +242,9 @@ async function saveUserEdit() {
       </div>
     </section>
 
-    <el-dialog v-model="showCreate" title="创建用户" width="min(680px, 94vw)" :close-on-click-modal="!store.createLoading" :show-close="!store.createLoading">
+    <el-dialog v-model="showCreate" title="创建用户" class="create-user-dialog" width="min(680px, 94vw)" align-center
+      :close-on-click-modal="!store.createLoading" :close-on-press-escape="!store.createLoading"
+      :show-close="!store.createLoading" @closed="store.userCreateForm.password = ''">
       <form class="account-create-form user-account-create-form" novalidate @submit.prevent="createUser">
         <label>
           <span>邮箱</span>
@@ -250,8 +252,8 @@ async function saveUserEdit() {
         </label>
         <label>
           <span>初始密码</span>
-          <input v-model="store.userCreateForm.password" type="password" minlength="8" maxlength="72" autocomplete="new-password" placeholder="至少 8 位，含字母和数字" :disabled="store.createLoading" required />
-          <small>至少 8 位，且包含字母和数字</small>
+          <input v-model="store.userCreateForm.password" type="password" minlength="8" maxlength="72" autocomplete="new-password" placeholder="设置初始密码" aria-describedby="create-password-hint" :disabled="store.createLoading" required />
+          <small id="create-password-hint">至少 8 位，且包含字母和数字</small>
         </label>
         <label>
           <span>手机号（可选）</span>
@@ -261,13 +263,16 @@ async function saveUserEdit() {
           <span>昵称（可选）</span>
           <input v-model="store.userCreateForm.nickname" maxlength="50" autocomplete="off" placeholder="默认 User" :disabled="store.createLoading" />
         </label>
-        <label>
+        <label class="create-timezone">
           <span>时区</span>
           <input v-model="store.userCreateForm.timezone" autocomplete="off" placeholder="Asia/Shanghai" :disabled="store.createLoading" />
         </label>
-        <button class="primary account-create-submit" :disabled="store.createLoading">
-          <el-icon><Plus /></el-icon><span>{{ store.createLoading ? '创建中...' : '创建用户' }}</span>
-        </button>
+        <div class="create-user-actions">
+          <el-button native-type="button" :disabled="store.createLoading" @click="showCreate = false">取消</el-button>
+          <el-button type="primary" native-type="submit" :icon="Plus" :loading="store.createLoading">
+            {{ store.createLoading ? '创建中…' : '创建用户' }}
+          </el-button>
+        </div>
       </form>
     </el-dialog>
 

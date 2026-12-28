@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { getCurrentWindow } from '@tauri-apps/api/window'
+import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window'
 import { LogicalSize } from '@tauri-apps/api/dpi'
 import {
   isPermissionGranted,
@@ -33,8 +33,22 @@ const NATIVE_NAVIGATION_KEY = 'dayliane_desktop_notification_navigation'
 
 type WindowSize = { width: number; height: number }
 
+const WORKSPACE_GEOMETRY_KEY = 'dayliane_desktop_workspace_geometry'
 let workspaceSize: WindowSize | null = null
 let workspaceWasMaximized = false
+
+try {
+  const saved = JSON.parse(localStorage.getItem(WORKSPACE_GEOMETRY_KEY) || 'null')
+  if (saved && Number.isFinite(saved.width)
+    && saved.width >= QUICK_TIMELINE_MIN_SIZE.width && saved.width <= 4096
+    && Number.isFinite(saved.height)
+    && saved.height >= QUICK_TIMELINE_MIN_SIZE.height && saved.height <= 4096) {
+    workspaceSize = { width: saved.width, height: saved.height }
+    workspaceWasMaximized = saved.maximized === true
+  }
+} catch {
+  // Invalid geometry is replaced after the next workspace resize.
+}
 
 function currentWindow() {
   return runningInTauri ? getCurrentWindow() : null
@@ -67,23 +81,35 @@ export async function setWindowAlwaysOnTop(enabled: boolean) {
 export async function setQuickTimelineWindow(enabled: boolean) {
   const window = currentWindow()
   if (!window) return
+  const monitor = await currentMonitor()
+  const available = monitor?.workArea.size.toLogical(monitor.scaleFactor)
+  const fitSize = (size: WindowSize) => new LogicalSize(
+    Math.min(size.width, available?.width ?? size.width),
+    Math.min(size.height, available?.height ?? size.height),
+  )
 
   if (enabled) {
-    workspaceWasMaximized = await window.isMaximized()
-    if (workspaceWasMaximized) await window.unmaximize()
-
+    const maximized = await window.isMaximized()
+    if (maximized) await window.unmaximize()
     const [size, scaleFactor] = await Promise.all([window.innerSize(), window.scaleFactor()])
     const logicalSize = size.toLogical(scaleFactor)
-    workspaceSize = { width: logicalSize.width, height: logicalSize.height }
+    // A remembered quick window must retain the previous full-workspace geometry.
+    if (logicalSize.width > QUICK_TIMELINE_SIZE.width * 1.25 || !workspaceSize) {
+      workspaceSize = { width: logicalSize.width, height: logicalSize.height }
+      workspaceWasMaximized = maximized
+      localStorage.setItem(WORKSPACE_GEOMETRY_KEY, JSON.stringify({
+        ...workspaceSize, maximized: workspaceWasMaximized,
+      }))
+    }
     await window.setMaximizable(false)
-    await window.setMinSize(new LogicalSize(QUICK_TIMELINE_MIN_SIZE.width, QUICK_TIMELINE_MIN_SIZE.height))
-    await window.setSize(new LogicalSize(QUICK_TIMELINE_SIZE.width, QUICK_TIMELINE_SIZE.height))
+    await window.setMinSize(fitSize(QUICK_TIMELINE_MIN_SIZE))
+    await window.setSize(fitSize(QUICK_TIMELINE_SIZE))
     return
   }
 
   await window.setMaximizable(true)
-  await window.setMinSize(new LogicalSize(WORKSPACE_MIN_SIZE.width, WORKSPACE_MIN_SIZE.height))
-  if (workspaceSize) await window.setSize(new LogicalSize(workspaceSize.width, workspaceSize.height))
+  await window.setMinSize(fitSize(WORKSPACE_MIN_SIZE))
+  if (workspaceSize) await window.setSize(fitSize(workspaceSize))
   if (workspaceWasMaximized) await window.maximize()
   workspaceSize = null
   workspaceWasMaximized = false

@@ -11,6 +11,8 @@ export const dataLabels = {
   active: '已验证且启用', disabled: '已禁用', unverified: '邮箱未验证',
   created: '已创建', accepted: '已接受', completed: '已完成',
   schedule_parse: '日程解析', team_task_breakdown: '任务拆解',
+  cat_companion: '猫猫陪伴', schedule_fortnight: '两周排程分析', assistant_today: '规划今天', assistant_remaining: '重排剩余时间',
+  assistant_overdue: '逾期处理', assistant_intent: '对话调整', assistant_review: '日周复盘',
   daily_plan: '今日建议', task_description_optimize: '描述优化',
   frequent_failures: '10 分钟内高频失败', invalid_credentials: '登录失败',
   network_changed: '24 小时内登录网段变化', high: '高风险', medium: '需关注', low: '低风险',

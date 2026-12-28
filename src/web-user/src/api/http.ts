@@ -24,6 +24,8 @@ export function setReachabilityListener(listener: ReachabilityListener | null) {
 
 export async function apiRequest<T = any>(path: string, options: RequestInit = {}, token = ''): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(options.headers as Record<string, string> || {}) }
+  const multipart = options.body instanceof FormData
+  if (multipart) delete headers['Content-Type']
   if (token) headers.Authorization = `Bearer ${token}`
   const transport = window.__DAYLIANE_HTTP_FETCH__ || window.fetch.bind(window)
   let response: Response
@@ -32,6 +34,7 @@ export async function apiRequest<T = any>(path: string, options: RequestInit = {
   } catch {
     reachabilityListener?.(false)
     const method = (options.method || 'GET').toUpperCase()
+    if (multipart) throw new Error('附件需要联网保存，请检查网络后重试')
     if (method !== 'GET') {
       const queued = offlineMutationHandler?.({
         method,
@@ -49,6 +52,9 @@ export async function apiRequest<T = any>(path: string, options: RequestInit = {
     throw error
   }
   reachabilityListener?.(true)
+  if (response.ok && response.headers?.get('content-type')?.startsWith('application/octet-stream')) {
+    return await response.blob() as T
+  }
   const body = await response.json().catch(() => ({ code: response.status, message: '请求失败' }))
   if (body.code !== 0) {
     const error: any = new Error(body.message || '请求失败')

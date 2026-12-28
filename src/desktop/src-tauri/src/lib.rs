@@ -6,8 +6,11 @@ use tauri::{
     AppHandle, Emitter, Manager, WindowEvent, Wry,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_autostart::Builder as AutostartBuilder;
+use tauri_plugin_window_state::StateFlags;
 
 const MAIN_WINDOW_LABEL: &str = "main";
+const PET_LABEL: &str = "cat-pet";
 const MINI_TODOS_WINDOW_LABEL: &str = "mini-todos";
 const TRAY_ID: &str = "main-tray";
 const MENU_WORKSPACE_ID: &str = "workspace";
@@ -57,6 +60,36 @@ impl GlobalShortcutState {
     fn matches(&self, shortcut: &Shortcut, kind: &str) -> bool {
         let target = if kind == "quick" { &self.quick } else { &self.search };
         target.as_ref().is_some_and(|stored| stored == shortcut)
+    }
+
+    fn replace(
+        &mut self,
+        kind: &str,
+        shortcut: Shortcut,
+        mut register: impl FnMut(Shortcut) -> Result<(), String>,
+        mut unregister: impl FnMut(Shortcut) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let (current, other) = if kind == "quick" {
+            (&mut self.quick, &self.search)
+        } else {
+            (&mut self.search, &self.quick)
+        };
+        if other.as_ref() == Some(&shortcut) {
+            return Err("快速录入与搜索启动器快捷键不能相同".to_string());
+        }
+        if current.as_ref() == Some(&shortcut) {
+            return Ok(());
+        }
+        // Keep the previous registration until the replacement is available.
+        register(shortcut)?;
+        if let Some(previous) = current {
+            if let Err(error) = unregister(*previous) {
+                let _ = unregister(shortcut);
+                return Err(error);
+            }
+        }
+        *current = Some(shortcut);
+        Ok(())
     }
 }
 
@@ -218,13 +251,13 @@ fn update_tray_focus(app: AppHandle, focus: Option<TrayFocusPayload>) -> Result<
 /// Replaces the registered global quick-entry shortcut. The frontend persists the
 /// user's choice and invokes this on startup and whenever the shortcut changes.
 #[tauri::command]
-fn update_global_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+async fn update_global_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
     update_shortcut(&app, "quick", &shortcut)
 }
 
 /// Replaces the registered global search-launcher shortcut.
 #[tauri::command]
-fn update_search_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+async fn update_search_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
     update_shortcut(&app, "search", &shortcut)
 }
 
@@ -232,31 +265,240 @@ fn update_shortcut(app: &AppHandle, kind: &str, shortcut: &str) -> Result<(), St
     let parsed: Shortcut = shortcut
         .parse()
         .map_err(|error| format!("无法识别的快捷键“{shortcut}”：{error}"))?;
-    {
-        let state = app.state::<Mutex<GlobalShortcutState>>();
-        let mut state = state.lock().unwrap();
-        if kind == "quick" {
-            state.quick = Some(parsed);
-        } else {
-            state.search = Some(parsed);
+    let state = app.state::<Mutex<GlobalShortcutState>>();
+    let mut state = state.lock().unwrap();
+    let manager = app.global_shortcut();
+    state.replace(
+        kind,
+        parsed,
+        |candidate| manager.register(candidate)
+            .map_err(|error| format!("快捷键注册失败，可能与系统或其他应用冲突：{error}")),
+        |candidate| manager.unregister(candidate).map_err(|error| error.to_string()),
+    )
+}
+
+// Keep the pet inside the current monitor work area, including negative origins.
+fn pet_bounds(start: i32, available: u32, size: u32, value: i32, snap: i32) -> i32 {
+    let last = start + available.saturating_sub(size) as i32;
+    if value <= start + snap {
+        start
+    } else if value >= last - snap {
+        last
+    } else {
+        value
+    }
+}
+
+#[tauri::command]
+async fn pet_layout(
+    app: AppHandle,
+    expanded: bool,
+    percent: u32,
+    saved: Option<(i32, i32)>,
+) -> Result<(i32, i32), String> {
+    let window = app.get_webview_window(PET_LABEL).ok_or("桌宠已关闭")?;
+    let monitors = window.available_monitors().map_err(|e| e.to_string())?;
+    let target = saved
+        .and_then(|(x, y)| {
+            monitors.iter().find(|m| {
+                let a = m.work_area();
+                x >= a.position.x
+                    && x.abs_diff(a.position.x) < a.size.width
+                    && y >= a.position.y
+                    && y.abs_diff(a.position.y) < a.size.height
+            })
+        })
+        .cloned();
+    let restore = target.is_some();
+    let monitor = target
+        .or(window.current_monitor().map_err(|e| e.to_string())?)
+        .or(app.primary_monitor().map_err(|e| e.to_string())?)
+        .ok_or("找不到显示器")?;
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let zoom = percent.clamp(75, 200) as f64 / 100.;
+    let (w, h) = if expanded {
+        (254., 344.)
+    } else {
+        (144. * zoom, 154. * zoom)
+    };
+    let width = (w * scale).round() as u32;
+    let height = (h * scale).round() as u32;
+    let old = window.outer_position().map_err(|e| e.to_string())?;
+    let size = window.outer_size().map_err(|e| e.to_string())?;
+    let (x, y) = match saved {
+        Some(point) if restore => point,
+        Some(_) => (
+            area.position.x + area.size.width.saturating_sub(width) as i32 - 36,
+            area.position.y + area.size.height.saturating_sub(height) as i32 - 40,
+        ),
+        None => (
+            old.x + (size.width as i32 - width as i32) / 2,
+            old.y + size.height as i32 - height as i32,
+        ),
+    };
+    let snap = (14.0 * scale) as i32;
+    let pos = tauri::PhysicalPosition::new(
+        pet_bounds(area.position.x, area.size.width, width, x, snap),
+        pet_bounds(area.position.y, area.size.height, height, y, snap),
+    );
+    if size.width != width || size.height != height {
+        window
+            .set_size(tauri::PhysicalSize::new(width, height))
+            .map_err(|e| e.to_string())?;
+    }
+    if pos != old {
+        window.set_position(pos).map_err(|e| e.to_string())?;
+    }
+    Ok((pos.x, pos.y))
+}
+
+#[tauri::command]
+async fn pet_stride(app: AppHandle, direction: i32) -> Result<bool, String> {
+    let w = app.get_webview_window(PET_LABEL).ok_or("已关闭")?;
+    let m = w
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or("找不到显示器")?;
+    let area = m.work_area();
+    let mut pos = w.outer_position().map_err(|e| e.to_string())?;
+    let size = w.outer_size().map_err(|e| e.to_string())?;
+    let bottom = area.position.y + area.size.height.saturating_sub(size.height) as i32;
+    if (pos.y - bottom).abs() > 80 {
+        return Ok(false);
+    }
+    let x = pet_bounds(
+        area.position.x,
+        area.size.width,
+        size.width,
+        pos.x + direction.signum() * (3. * m.scale_factor()).round() as i32,
+        0,
+    );
+    if x == pos.x {
+        return Ok(false);
+    }
+    pos.x = x;
+    w.set_position(pos).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn fullscreen_on(m: &tauri::Monitor) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn GetShellWindow() -> isize;
+        fn GetWindowRect(hwnd: isize, rect: *mut i32) -> i32;
+        fn GetClassNameW(hwnd: isize, name: *mut u16, n: i32) -> i32;
+    }
+    let mut rect = [0i32; 4];
+    let mut class = [0u16; 80];
+    unsafe {
+        let handle = GetForegroundWindow();
+        if handle == 0
+            || handle == GetShellWindow()
+            || GetWindowRect(handle, rect.as_mut_ptr()) == 0
+        {
+            return false;
         }
-        // 冲突检测：两个快捷键不允许相同
-        if let (Some(quick), Some(search)) = (&state.quick, &state.search) {
-            if quick == search {
-                return Err("快速录入与搜索启动器快捷键不能相同".to_string());
-            }
-        }
-        let quick = state.quick.clone();
-        let search = state.search.clone();
-        let manager = app.global_shortcut();
-        manager.unregister_all().map_err(|error| error.to_string())?;
-        for candidate in [quick, search].into_iter().flatten() {
-            manager
-                .register(candidate)
-                .map_err(|error| format!("快捷键注册失败，可能与系统或其他应用冲突：{error}"))?;
+        let len = GetClassNameW(handle, class.as_mut_ptr(), 80);
+        if matches!(
+            String::from_utf16_lossy(&class[..len as usize]).as_str(),
+            "WorkerW" | "Progman"
+        ) {
+            return false;
         }
     }
-    Ok(())
+    let pos = m.position();
+    rect[0] <= pos.x
+        && rect[1] <= pos.y
+        && rect[2] >= pos.x + m.size().width as i32
+        && rect[3] >= pos.y + m.size().height as i32
+}
+
+// Only the elapsed idle time is needed. No input events or window titles are stored.
+#[cfg(windows)]
+fn pet_idle_seconds() -> u32 {
+    #[repr(C)]
+    struct LastInput {
+        size: u32,
+        tick: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetLastInputInfo(input: *mut LastInput) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount() -> u32;
+    }
+    let mut info = LastInput {
+        size: std::mem::size_of::<LastInput>() as u32,
+        tick: 0,
+    };
+    unsafe {
+        if GetLastInputInfo(&mut info) == 0 {
+            return 0;
+        }
+        GetTickCount().wrapping_sub(info.tick) / 1000
+    }
+}
+
+#[tauri::command]
+async fn pet_environment(
+    app: AppHandle,
+    passthrough: bool,
+    auto_hide: bool,
+) -> Result<u32, String> {
+    if let Some(w) = app.get_webview_window(PET_LABEL) {
+        w.set_ignore_cursor_events(passthrough)
+            .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        if let Some(m) = w.current_monitor().map_err(|e| e.to_string())? {
+            let hidden = auto_hide && fullscreen_on(&m);
+            if hidden == w.is_visible().map_err(|e| e.to_string())? {
+                if hidden { w.hide() } else { w.show() }.map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    #[cfg(windows)]
+    return Ok(pet_idle_seconds());
+    #[cfg(not(windows))]
+    Ok(0)
+}
+
+#[tauri::command]
+async fn pet_toggle(app: AppHandle, show: bool) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(PET_LABEL) {
+        return if show {
+            window.show()
+        } else {
+            window.destroy()
+        }
+        .map_err(|e| e.to_string());
+    }
+    if !show {
+        return Ok(());
+    }
+    let window = tauri::WebviewWindowBuilder::new(
+        &app,
+        PET_LABEL,
+        tauri::WebviewUrl::App("index.html#/cat-pet".into()),
+    )
+    .title("Dayliane · 猫猫陪伴")
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .resizable(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .visible(false)
+    .focused(false)
+    .inner_size(144.0, 154.0)
+    .build()
+    .map_err(|e| e.to_string())?;
+    pet_layout(app, false, 100, Some((-100000, -100000))).await?;
+    window.show().map_err(|e| e.to_string())
 }
 
 /// Shows or closes the floating mini-todos window. The window is created lazily
@@ -379,11 +621,18 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
-        .plugin(tauri_plugin_window_state::Builder::default().build())
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
-        ))
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .with_denylist(&[MINI_TODOS_WINDOW_LABEL,PET_LABEL])
+                .skip_initial_state(MAIN_WINDOW_LABEL)
+                .build(),
+        )
+        .plugin(
+            AutostartBuilder::new()
+                .arg("--background")
+                .build(),
+        )
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -394,7 +643,6 @@ pub fn run() {
                     let state = state.lock().unwrap();
                     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                         let _ = window.unminimize();
-                        let _ = window.show();
                         let _ = window.set_focus();
                     }
                     if state.matches(shortcut, "search") {
@@ -425,6 +673,10 @@ pub fn run() {
             update_badge,
             update_tray_todos,
             update_tray_focus,
+            pet_toggle,
+            pet_layout,
+            pet_environment,
+            pet_stride,
             mini_todos_toggle,
             mini_todos_navigate,
             offline_cache_read,
@@ -438,16 +690,23 @@ pub fn run() {
             if let Err(err) = app.handle().plugin(tauri_plugin_http::init()) {
                 eprintln!("http plugin init failed, falling back to webview fetch: {err}");
             }
-            // 高 DPI（125%/150%）下窗口若按物理像素创建，WebView 内容会按缩放倍数放大，
-            // 导致右侧和底部被裁掉。这里按显示器工作区的物理尺寸重新设定窗口，避免显示不全。
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 if let Ok(Some(monitor)) = window.current_monitor() {
-                    let screen = monitor.size();
-                    // 留出任务栏与边框余量
-                    let width = ((screen.width as f64) * 0.86) as u32;
-                    let height = ((screen.height as f64) * 0.86) as u32;
-                    let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+                    let available = monitor.work_area().size;
+                    let scale = monitor.scale_factor();
+                    let work_width = available.width as f64 / scale;
+                    let work_height = available.height as f64 / scale;
+                    let width = 1280.0_f64.min(work_width).max(800.0_f64.min(work_width));
+                    let height = 800.0_f64.min(work_height).max(600.0_f64.min(work_height));
+                    let _ = window.set_min_size(Some(tauri::LogicalSize::new(
+                        800.0_f64.min(work_width),
+                        600.0_f64.min(work_height),
+                    )));
+                    let _ = window.set_size(tauri::LogicalSize::new(width, height));
                     let _ = window.center();
+                }
+                if !std::env::args().any(|arg| arg == "--background") {
+                    let _ = window.show();
                 }
             }
             app.manage(Mutex::new(TrayDynamicState::default()));
@@ -523,4 +782,83 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("failed to run Dayliane desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shortcuts() -> GlobalShortcutState {
+        GlobalShortcutState {
+            quick: Some("Ctrl+Alt+Space".parse().unwrap()),
+            search: Some("Ctrl+Alt+K".parse().unwrap()),
+        }
+    }
+
+    #[test]
+    fn conflicting_shortcut_preserves_both_registrations() {
+        let mut state = shortcuts();
+        let previous = state.quick;
+        let result = state.replace("quick", state.search.unwrap(),
+            |_| panic!("must reject before registering"),
+            |_| panic!("must preserve existing registrations"));
+        assert!(result.is_err());
+        assert_eq!(state.quick, previous);
+    }
+
+    #[test]
+    fn failed_registration_preserves_previous_shortcut() {
+        let mut state = shortcuts();
+        let previous = state.quick;
+        let result = state.replace("quick", "Ctrl+Alt+J".parse().unwrap(),
+            |_| Err("occupied".to_string()),
+            |_| panic!("must preserve the previous shortcut"));
+        assert!(result.is_err());
+        assert_eq!(state.quick, previous);
+    }
+
+    #[test]
+    fn replacement_only_unregisters_the_changed_shortcut() {
+        let mut state = shortcuts();
+        let previous = state.quick.unwrap();
+        let search = state.search;
+        let replacement = "Ctrl+Alt+J".parse().unwrap();
+        state.replace("quick", replacement, |_| Ok(()), |candidate| {
+            assert_eq!(candidate, previous);
+            Ok(())
+        }).unwrap();
+        assert_eq!(state.quick, Some(replacement));
+        assert_eq!(state.search, search);
+    }
+
+    #[test]
+    fn failed_unregister_rolls_back_the_new_registration() {
+        let mut state = shortcuts();
+        let previous = state.quick.unwrap();
+        let replacement = "Ctrl+Alt+J".parse().unwrap();
+        let mut removed = Vec::new();
+        let result = state.replace("quick", replacement, |_| Ok(()), |candidate| {
+            removed.push(candidate);
+            if candidate == previous { Err("unregister failed".to_string()) } else { Ok(()) }
+        });
+        assert!(result.is_err());
+        assert_eq!(state.quick, Some(previous));
+        assert_eq!(removed, vec![previous, replacement]);
+    }
+
+    #[test]
+    fn unchanged_shortcut_does_not_register_again() {
+        let mut state = shortcuts();
+        state.replace("quick", state.quick.unwrap(),
+            |_| panic!("already registered"),
+            |_| panic!("must preserve existing registration")).unwrap();
+    }
+}
+
+#[test]
+fn pet_snaps_on_negative_and_small_displays() {
+    assert_eq!(pet_bounds(-1920,1920,144,-1910,14),-1920);
+    assert_eq!(pet_bounds(-1920,1920,144,-154,14),-144);
+    assert_eq!(pet_bounds(0,90,144,64,14),0);
+    assert_eq!(pet_bounds(0,1920,144,140,14),140);
 }

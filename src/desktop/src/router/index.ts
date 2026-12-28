@@ -3,6 +3,7 @@ import { useAppStore } from '@web/stores/app'
 import DesktopLayout from '../views/DesktopLayout.vue'
 
 const routes = [
+  {path:'/cat-pet',name:'CatPet',component:()=>import('../views/CatPet.vue'),meta:{title:'猫猫陪伴'}},
   {
     path: '/login',
     name: 'Login',
@@ -38,6 +39,7 @@ const routes = [
       { path: 'tasks/:id/assignees/:assigneeId/status', name: 'TeamTaskAssigneeStatus', component: () => import('@web/views/TeamTaskAssigneeStatusPage.vue'), props: true, meta: { title: '修正执行状态' } },
       { path: 'tasks/:id/assignees/:assigneeId/reassign', name: 'TeamTaskReassign', component: () => import('@web/views/TeamTaskReassignPage.vue'), props: true, meta: { title: '重新分配任务' } },
       { path: 'notifications', name: 'Notifications', component: () => import('@web/views/NotificationsPage.vue'), meta: { title: '通知' } },
+      { path: 'community', name: 'Community', component: () => import('@web/views/CommunityPage.vue'), meta: { title: '社区' } },
       { path: 'tickets', name: 'Tickets', component: () => import('@web/views/TicketsPage.vue'), meta: { title: '问题反馈' } },
       { path: 'tickets/:id', name: 'TicketDetail', component: () => import('@web/views/TicketDetailPage.vue'), props: true, meta: { title: '工单详情' } },
       { path: 'fatigue/survey', name: 'FatigueSurvey', component: () => import('@web/views/FatigueSurveyPage.vue'), meta: { title: '疲劳调查' } },

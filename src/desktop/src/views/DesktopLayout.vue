@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Bell, CloudOff, Moon, Plus, RefreshCw, Sun } from 'lucide-vue-next'
+import { emitTo } from '@tauri-apps/api/event'
 import SideNav from '@web/components/SideNav.vue'
 import { useAppStore } from '@web/stores/app'
+import { useTeamsStore } from '@web/stores/teams'
+import { useTicketsStore } from '@web/stores/tickets'
 import type { Notification } from '@web/types'
 import { countdown, getDisplayTimezone, isOverdue, primaryTime } from '@web/utils/helpers'
 import {
@@ -13,12 +16,17 @@ import {
   listenTrayFocusCommand,
   nativeNotificationGranted,
   readClipboardText,
+  runningInTauri,
   sendNativeNotification,
   setPendingSurveyTray,
   updateBadge,
   updateTrayTodos,
   type TrayTodoPayload,
 } from '../services/native'
+import { logRound } from '@web/utils/catDiary'
+import CatHouse from '@web/components/CatHouse.vue'
+import PlanningAssistant from '@web/components/PlanningAssistant.vue'
+import { usePetBridge } from '../services/catPet'
 import { useDesktopShell } from '../stores/desktopShell'
 import { useFocus } from '../stores/focus'
 import {
@@ -38,8 +46,18 @@ import type { DesktopNavigationIntent, StoredNotificationNavigation } from '../u
 const route = useRoute()
 const router = useRouter()
 const store = useAppStore()
+const teamsStore = useTeamsStore()
+const ticketsStore = useTicketsStore()
 const shell = useDesktopShell()
 const focus = useFocus()
+const petHouse=ref<InstanceType<typeof CatHouse>>()
+const petPlanner=ref<InstanceType<typeof PlanningAssistant>>()
+const petPose=usePetBridge(()=>petHouse.value?.open(),()=>{void petPlanner.value?.open()})
+watch(()=>route.fullPath,()=>{
+  if(route.path==='/community' && route.query.diary==='1' && shell.quickTimeline.value)void shell.setQuickTimeline(false)
+})
+watch(() => store.profile?.id, id => focus.setOwner(id,id?(kind,end,minutes)=>logRound(id,store.request,kind,end,minutes):undefined), { immediate: true })
+onUnmounted(() => focus.setOwner(undefined))
 const SHOWN_NATIVE_IDS_KEY = 'dayliane_desktop_notice_ids'
 let notificationTimer: ReturnType<typeof setInterval> | undefined
 let trayTodosTimer: ReturnType<typeof setInterval> | undefined
@@ -67,9 +85,13 @@ const routeMeta = computed(() => {
     '/tasks': { title: '团队任务', description: '跟进指派、截止时间与执行状态' },
     '/notifications': { title: '通知', description: '集中处理提醒和团队动态' },
     '/fatigue/survey': { title: '疲劳调查', description: '记录今天的实际疲劳感受' },
+    '/fatigue/report': { title: '回顾', description: '查看疲劳趋势与历史记录' },
+    '/community': { title: '社区', description: '交流经验，把合适的计划加入自己的日程' },
+    '/tickets': { title: '问题反馈', description: '查看和跟进反馈工单' },
     '/reminders': { title: '提醒记录', description: '查看待发送与历史提醒' },
     '/profile': { title: '个人中心', description: '管理偏好、模块和账号信息' },
     '/profile/settings': { title: '个人设置', description: '更新资料、安全与时区' },
+    '/profile/settings/calendar-subscription': { title: '日历订阅', description: '将日程同步到日历应用' },
     '/profile/notifications': { title: '通知设置', description: '选择需要接收的消息' },
     '/profile/fatigue': { title: '疲劳评估设置', description: '管理负荷模型、调查与历史' },
   }
@@ -77,6 +99,7 @@ const routeMeta = computed(() => {
   if (route.path.startsWith('/schedules/')) return { title: '日程详情', description: '查看和调整日程信息' }
   if (route.path.startsWith('/teams/')) return { title: '团队详情', description: '管理成员和团队任务' }
   if (route.path.startsWith('/tasks/')) return { title: '任务详情', description: '跟进任务进展与执行记录' }
+  if (route.path.startsWith('/tickets/')) return { title: '工单详情', description: '查看反馈内容与处理进展' }
   return map['/']
 })
 
@@ -102,7 +125,7 @@ async function deliverNativeNotifications(items: Notification[]) {
   } catch {
     shownIds = new Set()
   }
-  for (const item of items.filter(item => !item.isRead && !shownIds.has(item.id))) {
+  for (const item of items.filter(item => item.type !== 'community' && !item.isRead && !shownIds.has(item.id))) {
     try {
       if (await sendNativeNotification(item)) shownIds.add(item.id)
     } catch {
@@ -120,7 +143,7 @@ async function pollNotifications() {
 async function refreshDesktopState() {
   if (refreshPromise) return refreshPromise
   refreshPromise = (async () => {
-    await Promise.allSettled([pollNotifications(), store.loadFatigueSurveyToday()])
+    await Promise.allSettled([store.loadAll(), pollNotifications(), store.loadFatigueSurveyToday()])
     await setPendingSurveyTray(Boolean(store.fatigueSurveyToday?.pending))
     syncTrayTodos()
     syncBadge()
@@ -165,11 +188,19 @@ async function handleDesktopNavigation(intent: DesktopNavigationIntent) {
   else if (intent.targetRoute) await router.push(intent.targetRoute)
 }
 
+function refreshNavigationSettings(force = false) {
+  void teamsStore.loadSettings(force)
+  void ticketsStore.loadSettings(force)
+}
+
 function handleVisibilityChange() {
-  if (document.visibilityState === 'visible') refreshDesktopState()
+  if (document.visibilityState !== 'visible') return
+  refreshNavigationSettings()
+  refreshDesktopState()
 }
 
 function handleOnline() {
+  refreshNavigationSettings(true)
   refreshDesktopState()
 }
 
@@ -222,6 +253,12 @@ function syncBadge() {
   void updateBadge(unread, overdue)
 }
 
+watch(() => store.today, () => {
+  syncTrayTodos()
+  syncBadge()
+  if (runningInTauri) void emitTo('mini-todos', 'desktop:today-updated').catch(() => {})
+}, { deep: true })
+
 /** 托盘“从剪贴板记日程”：读取剪贴板文本并预填到快速录入。 */
 async function handleClipboardSchedule() {
   const text = (await readClipboardText()).trim()
@@ -238,6 +275,7 @@ async function handleTrayCompleteTodo(payload: { kind: 'schedule' | 'team_task';
     if (task) await store.completeTeamTask(task)
   }
   syncTrayTodos()
+  syncBadge()
 }
 
 function handleTrayFocusCommand(payload: { action: 'start' | 'toggle' | 'stop'; kind?: 'schedule' | 'team_task'; id?: number }) {
@@ -248,6 +286,7 @@ function handleTrayFocusCommand(payload: { action: 'start' | 'toggle' | 'stop'; 
 }
 
 onMounted(async () => {
+  refreshNavigationSettings(true)
   document.addEventListener('visibilitychange', handleVisibilityChange)
   window.addEventListener('online', handleOnline)
   // 离线支持：先初始化（幂等），离线冷启动时用当天快照水合，再进入常规刷新
@@ -286,6 +325,10 @@ onUnmounted(() => {
 
 <template>
   <main :class="['app-frame', 'desktop-app-frame', { 'desktop-quick-layout': shell.quickTimeline.value }]">
+    <template v-if="store.profile && runningInTauri">
+      <CatHouse ref="petHouse" bare :uid="store.profile.id" :request="store.request" :zone="store.profile.timezone||getDisplayTimezone()" :pose="petPose"/>
+      <PlanningAssistant ref="petPlanner" bare :request="store.request" @updated="refreshDesktopState"/>
+    </template>
     <DesktopSearchLauncher v-if="shell.searchLauncherOpen.value" @close="shell.closeSearchLauncher" />
     <DesktopOfflineDrafts v-if="draftsOpen" @close="draftsOpen = false" />
     <DesktopQuickTimeline v-if="shell.quickTimeline.value" />

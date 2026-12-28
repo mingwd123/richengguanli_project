@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { connectCat } from '@web/utils/companion'
 import { apiRequest } from '@web/api/http'
 import {
   fetchRegistrationStatus,
@@ -61,6 +62,7 @@ export const useAuthStore = defineStore('mobile-auth', () => {
       } catch {
         await tokenStorage.clear()
         accessToken.value = ''
+        void connectCat(0,authedRequest)
         return false
       } finally {
         refreshInFlight = null
@@ -80,6 +82,7 @@ export const useAuthStore = defineStore('mobile-auth', () => {
     // 先注销推送设备，避免退出后继续收到本账号推送
     await push.unregisterDevice()
     accessToken.value = ''
+    void connectCat(0,authedRequest)
     await tokenStorage.clear()
   }
 

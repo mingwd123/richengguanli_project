@@ -73,6 +73,11 @@ public class NotificationService {
     private static final String USER_NOTIFICATION_VISIBILITY =
             " and not (type='ticket' and (not exists (select 1 from ticket_setting ts where ts.id=1 and ts.enabled = true)"
             + " or exists (select 1 from ticket tk where tk.id = notification.related_id and tk.hidden_at is not null)))"
+            + " and (type<>'community' or (exists(select 1 from community_setting cs where cs.id=1 and cs.enabled=true)"
+            + " and exists(select 1 from community_post cp join `user` au on au.id=cp.author_id"
+            + " where cp.id=notification.related_id and cp.state='published' and au.status='active' and au.deleted_at is null"
+            + " and not exists(select 1 from community_block b where (b.user_id=notification.user_id and b.blocked_id=cp.author_id)"
+            + " or (b.user_id=cp.author_id and b.blocked_id=notification.user_id)))))"
             // 团队模块关闭时，团队任务相关通知一并隐藏，避免点进去是 503 的死链。
             + " and not (related_type='team_task'"
             + " and not exists (select 1 from team_setting ts where ts.id=1 and ts.enabled = true))";

@@ -2,7 +2,11 @@ package com.dayliane.schedule;
 
 import com.dayliane.common.BusinessException;
 import com.dayliane.fatigue.FatigueService;
+import com.dayliane.fatigue.Recovery;
 import com.dayliane.team.TeamSettingService;
+import com.dayliane.teamtask.TeamTaskService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.DuplicateKeyException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -42,13 +46,15 @@ public class ScheduleService {
     private final NamedParameterJdbcTemplate named;
     private final FatigueService fatigueService;
     private final TeamSettingService teamSettingService;
+    private final ObjectProvider<TeamTaskService> teamTasks;
 
     public ScheduleService(JdbcTemplate jdbc, NamedParameterJdbcTemplate named, FatigueService fatigueService,
-                           TeamSettingService teamSettingService) {
+                           TeamSettingService teamSettingService, ObjectProvider<TeamTaskService> teamTasks) {
         this.jdbc = jdbc;
         this.named = named;
         this.fatigueService = fatigueService;
         this.teamSettingService = teamSettingService;
+        this.teamTasks = teamTasks;
     }
 
     /** 疲劳等级及其来源：user（手选）/ duration_estimated（按预计时长推断）/ default（都未提供）。 */
@@ -99,17 +105,45 @@ public class ScheduleService {
         String rrule = nullableText(req.get("rrule"));
         if (rrule != null) RruleExpander.validate(rrule);
         boolean progressTrackingEnabled = booleanValue(req.get("progressTrackingEnabled"));
+        Long teamTaskId = teamTaskId(req.get("teamTaskId"));
+        String recovery = Recovery.type(req.get("recoveryType"));
+        if (recovery != null && (rrule != null || progressTrackingEnabled || teamTaskId != null))
+            throw new BusinessException(400, "恢复日程不支持重复、每日进度或团队关联");
+        boolean follow = false;
+        if (teamTaskId != null) {
+            validateTeamMirrorFields(req, rrule, progressTrackingEnabled);
+            if (req.get("fatigueLevel") == null || req.get("urgencyLevel") == null) {
+                throw new BusinessException(400, "urgencyLevel and fatigueLevel are required");
+            }
+            teamSettingService.requireEnabled();
+            Map<String, Object> source = teamTasks.getObject().lockPersonalScheduleSource(teamTaskId, userId, true);
+            if (lockActiveTeamScheduleId(teamTaskId, userId) != null) throw mirrorConflict();
+            Timestamp sourceDeadline = parseTime(Objects.toString(source.get("deadlineTime"), ""));
+            Timestamp sourceStart = parseTime(Objects.toString(source.get("startTime"), ""));
+            if (booleanValue(req.get("followTeamTime")) && (sourceDeadline != null || sourceStart != null)) {
+                String sourceType = teamMirrorTimeType((String) source.get("timeType"), sourceDeadline);
+                boolean matches = sourceType.equals(timeType) && switch (sourceType) {
+                    case "duration_task" -> Objects.equals(sourceStart, startTime) && Objects.equals(sourceDeadline, endTime);
+                    case "deadline_task" -> Objects.equals(sourceDeadline, deadlineTime);
+                    default -> Objects.equals(sourceStart, startTime);
+                };
+                if (!matches) throw new BusinessException(409, "team task time has changed");
+                follow = true;
+            }
+        }
         validateProgressTracking(progressTrackingEnabled, timeType, rrule);
         String seriesId = rrule == null ? null : UUID.randomUUID().toString();
         List<LocalDate> excludedDates = excludedDateList(req);
         Timestamp storedStartTime = startTime;
         Timestamp storedEndTime = endTime;
         Timestamp storedDeadlineTime = deadlineTime;
+        boolean storedFollow = follow;
         Map<String, Object> group = resolvePersonalTaskGroup(userId, req);
         int sortOrder = nextScheduleSortOrder(userId, longValue(group.get("id")));
         KeyHolder keyHolder = new GeneratedKeyHolder();
-        jdbc.update(con -> {
-            PreparedStatement ps = con.prepareStatement("insert into schedule (user_id,title,description,group_id,group_name,sort_order,time_type,start_time,end_time,deadline_time,status,urgency_level,fatigue_level,fatigue_level_source,expected_minutes,rrule,series_id,progress_tracking_enabled) values (?,?,?,?,?,?,?,?,?,?, 'pending',?,?,?,?,?,?,?)", new String[]{"id"});
+        try {
+            jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("insert into schedule (user_id,title,description,group_id,group_name,sort_order,time_type,start_time,end_time,deadline_time,status,urgency_level,fatigue_level,fatigue_level_source,expected_minutes,rrule,series_id,progress_tracking_enabled,source_type,source_team_task_id,follow_team_time,recovery_type) values (?,?,?,?,?,?,?,?,?,?, 'pending',?,?,?,?,?,?,?,?,?,?,?)", new String[]{"id"});
             ps.setLong(1, userId);
             ps.setString(2, title);
             ps.setString(3, text(req, "description"));
@@ -127,8 +161,16 @@ public class ScheduleService {
             ps.setString(15, rrule);
             ps.setString(16, seriesId);
             ps.setBoolean(17, progressTrackingEnabled);
+            ps.setString(18, teamTaskId == null ? "personal" : "team_task");
+            ps.setObject(19, teamTaskId, java.sql.Types.BIGINT);
+            ps.setBoolean(20, storedFollow);
+            ps.setString(21, recovery);
             return ps;
-        }, keyHolder);
+            }, keyHolder);
+        } catch (DuplicateKeyException ex) {
+            if (teamTaskId == null) throw ex;
+            throw mirrorConflict();
+        }
         long id = Objects.requireNonNull(keyHolder.getKey()).longValue();
         createScheduleReminders(userId, id, req);
         ZoneId zone = userZone(userId);
@@ -151,6 +193,114 @@ public class ScheduleService {
         return created;
     }
 
+    private static BusinessException mirrorConflict() {
+        return new BusinessException(409, "该任务已在你的日程中");
+    }
+
+    private static Long teamTaskId(Object raw) {
+        if (raw == null) return null;
+        try {
+            long id = Long.parseLong(raw.toString());
+            if (id > 0) return id;
+        } catch (NumberFormatException ignored) {
+            // Reject fractional and out-of-range IDs instead of coercing them.
+        }
+        throw new BusinessException(400, "teamTaskId is invalid");
+    }
+
+    private static void validateTeamMirrorFields(Map<String, Object> req, String rrule, boolean progress) {
+        if (rrule != null || req.get("seriesId") != null || progress) {
+            throw new BusinessException(400, "team task schedules do not support recurrence or daily progress");
+        }
+    }
+
+    private static String teamMirrorTimeType(String type, Timestamp deadline) {
+        return type != null ? type : deadline == null ? "point_event" : "deadline_task";
+    }
+
+    public Map<String, Object> teamScheduleSummary(long taskId, long userId) {
+        return jdbc.query(scheduleSelect() + " from schedule where user_id=? and active_team_task_id=?",
+                scheduleMapper(), userId, taskId).stream().findFirst().map(row -> Map.of(
+                        "id", row.get("id"), "localDate", plannedDate(row, userZone(userId)).toString(),
+                        "status", row.get("status"), "followTeamTime", row.get("followTeamTime"),
+                        "fatigueLevel", row.get("fatigueLevel"), "urgencyLevel", row.get("urgencyLevel")
+                )).orElse(null);
+    }
+
+    public Long lockActiveTeamScheduleId(long taskId, long userId) {
+        return jdbc.query("select id from schedule where user_id=? and active_team_task_id=? for update",
+                (rs, i) -> rs.getLong(1), userId, taskId).stream().findFirst().orElse(null);
+    }
+
+    private Map<String, Object> lockLinkedSchedule(long id, long userId) {
+        Map<String, Object> current = requireSchedule(id, userId);
+        Object taskId = current.get("sourceTeamTaskId");
+        if (taskId == null) return current;
+        jdbc.queryForObject("select id from team_task where id=? for update", Long.class, taskId);
+        jdbc.query("select id from team_task_assignee where task_id=? and user_id=? and is_active=true for update",
+                (rs, i) -> rs.getLong(1), taskId, userId);
+        return jdbc.query(scheduleSelect() + " from schedule where id=? and user_id=? and deleted_at is null for update",
+                scheduleMapper(), id, userId).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(404, "schedule not found"));
+    }
+
+    public void completeTeamMirror(long id, long userId, Timestamp completedAt, Integer level, BigDecimal weight) {
+        Map<String, Object> before = lockLinkedSchedule(id, userId);
+        int updated = jdbc.update("update schedule set status='completed',completed_at=?,completed_fatigue_level=?,completed_fatigue_weight=? where id=? and user_id=? and status='pending'",
+                completedAt, level, weight, id, userId);
+        if (updated != 1) throw new BusinessException(409, "personal schedule status has changed");
+        pausePendingReminders("schedule", id, userId);
+        recalculateScheduleDates(userId, before, requireSchedule(id, userId));
+    }
+
+    public void correctTeamMirrors(long taskId, Long userId, boolean keepPending, boolean includeCompleted) {
+        lockMirrorAssignments(taskId);
+        String sql = "select id,user_id from schedule where active_team_task_id=?"
+                + (userId == null ? "" : " and user_id=?")
+                + (includeCompleted ? "" : " and status='pending'") + " order by user_id,id for update";
+        var rows = jdbc.queryForList(sql, userId == null ? new Object[]{taskId} : new Object[]{taskId, userId});
+        for (Map<String, Object> row : rows) {
+            long id = longValue(row.get("id"));
+            long owner = longValue(row.get("user_id"));
+            Map<String, Object> before = lockLinkedSchedule(id, owner);
+            jdbc.update("update schedule set status=?,completed_at=null,completed_fatigue_level=null,completed_fatigue_weight=null where id=?",
+                    keepPending ? "pending" : "cancelled", id);
+            if (keepPending) resumePausedReminders("schedule", id, owner);
+            else pausePendingReminders("schedule", id, owner);
+            recalculateScheduleDates(owner, before, requireSchedule(id, owner));
+        }
+    }
+
+    private void lockMirrorAssignments(long taskId) {
+        jdbc.query("select id from team_task_assignee where task_id=? and is_active=true order by user_id,id for update",
+                (rs, i) -> rs.getLong(1), taskId);
+    }
+
+    public Map<Long, Boolean> syncTeamMirrorTimes(long taskId, String type, Timestamp start, Timestamp deadline) {
+        lockMirrorAssignments(taskId);
+        var rows = jdbc.queryForList("select id,user_id,follow_team_time from schedule where active_team_task_id=? and status='pending' order by user_id,id for update", taskId);
+        Map<Long, Boolean> results = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            long id = longValue(row.get("id"));
+            long owner = longValue(row.get("user_id"));
+            boolean follow = Boolean.TRUE.equals(row.get("follow_team_time"));
+            boolean synced = follow && (start != null || deadline != null);
+            if (synced) {
+                Map<String, Object> before = lockLinkedSchedule(id, owner);
+                String mirrorType = teamMirrorTimeType(type, deadline);
+                jdbc.update("update schedule set time_type=?,start_time=?,end_time=?,deadline_time=? where id=?",
+                        mirrorType, "deadline_task".equals(mirrorType) ? null : start,
+                        "duration_task".equals(mirrorType) ? deadline : null,
+                        "deadline_task".equals(mirrorType) ? deadline : null, id);
+                recalculateScheduleDates(owner, before, requireSchedule(id, owner));
+            } else if (follow) {
+                jdbc.update("update schedule set follow_team_time=false where id=?", id);
+            }
+            results.put(owner, synced);
+        }
+        return results;
+    }
+
     public Map<String, Object> listSchedules(long userId, int page, int size, String status, String groupName, String keyword, String dateFrom, String dateTo) {
         return listSchedules(userId, page, size, status, groupName, keyword, dateFrom, dateTo, "manual", "time", null, null);
     }
@@ -169,8 +319,8 @@ public class ScheduleService {
         if (!blank(groupName)) { where.append(" and group_name=:groupName"); p.addValue("groupName", groupName); }
         if (!blank(keyword)) { where.append(" and (title like :keyword or description like :keyword2)"); String kw = "%" + keyword + "%"; p.addValue("keyword", kw); p.addValue("keyword2", kw); }
         String safeViewMode = normalizeViewMode(viewMode);
-        if (urgencyLevel != null) { validateScheduleLevel(urgencyLevel, "urgencyLevel"); where.append(" and urgency_level=:urgencyLevel"); p.addValue("urgencyLevel", urgencyLevel); }
-        if (fatigueLevel != null) { validateScheduleLevel(fatigueLevel, "fatigueLevel"); where.append(" and fatigue_level=:fatigueLevel"); p.addValue("fatigueLevel", fatigueLevel); }
+        if (urgencyLevel != null) { validateScheduleLevel(urgencyLevel, "urgencyLevel"); where.append(" and recovery_type is null and urgency_level=:urgencyLevel"); p.addValue("urgencyLevel", urgencyLevel); }
+        if (fatigueLevel != null) { validateScheduleLevel(fatigueLevel, "fatigueLevel"); where.append(" and recovery_type is null and fatigue_level=:fatigueLevel"); p.addValue("fatigueLevel", fatigueLevel); }
         ZoneId zone = userZone(userId);
         LocalDate fromDate = blank(dateFrom) ? null : parseFilterDate(dateFrom, "dateFrom");
         LocalDate toDate = blank(dateTo) ? null : parseFilterDate(dateTo, "dateTo");
@@ -208,6 +358,9 @@ public class ScheduleService {
         Map<Long, Integer> groupOrder = personalGroupOrder(userId);
         String safeSort = blank(sort) ? "manual" : sort;
         Comparator<Map<String, Object>> comparator = scheduleComparator(safeViewMode, safeSort, status, zone, groupOrder);
+        if ("urgency".equals(safeViewMode) || "fatigue".equals(safeViewMode)) {
+            comparator = Comparator.comparing((Map<String,Object> item) -> item.get("recoveryType") != null).thenComparing(comparator);
+        }
         all.sort(comparator);
         decorateViewRows(all, safeViewMode, zone);
         // P06：进度任务的完成负荷按每日记录批量聚合，避免逐条查询；摘要与列表共用同一口径。
@@ -218,6 +371,9 @@ public class ScheduleService {
         int to = Math.min(from + safeSize, total);
         List<Map<String, Object>> rows = new ArrayList<>(all.subList(from, to));
         addReminderSummaries(rows, userId);
+        if (rows.stream().anyMatch(row -> row.get("sourceTeamTaskId") != null) && teamSettingService.isEnabled()) {
+            rows.forEach(row -> row.put("teamScheduleBadge", row.get("sourceTeamTaskId") != null));
+        }
         Map<String, Object> result = new LinkedHashMap<>(pagedResult(rows, total, safePage, safeSize));
         result.put("viewMode", safeViewMode);
         result.put("sectionSummaries", summaries);
@@ -278,7 +434,7 @@ public class ScheduleService {
         return Map.of("year", year, "month", month, "timezone", zone.getId(), "days", days);
     }
 
-    private ZoneId userZone(long userId) {
+    public ZoneId userZone(long userId) {
         String timezone = jdbc.queryForObject("select timezone from `user` where id=? and deleted_at is null", String.class, userId);
         try {
             return ZoneId.of(timezone == null ? "Asia/Shanghai" : timezone);
@@ -404,7 +560,13 @@ public class ScheduleService {
     public Map<String, Object> requireSchedule(long id, long userId) {
         try {
             Map<String, Object> item = jdbc.queryForObject(scheduleSelect() + " from schedule where id=? and user_id=? and deleted_at is null", scheduleMapper(), id, userId);
-            item.put("fatigueWeight", fatigueService.currentWeight(userId, intValue(item.get("fatigueLevel"), 3)));
+            item.put("fatigueWeight", item.get("recoveryType") != null ? BigDecimal.ZERO : fatigueService.currentWeight(userId, intValue(item.get("fatigueLevel"), 3)));
+            if (item.get("sourceTeamTaskId") != null && teamSettingService.isEnabled()) {
+                jdbc.query("select t.title from team_task t join team_member m on m.team_id=t.team_id and m.user_id=? and m.status='active' "
+                                + "where t.id=? and t.deleted_at is null and t.approval_status='approved'",
+                        (rs, i) -> rs.getString(1), userId, item.get("sourceTeamTaskId")).stream().findFirst()
+                        .ifPresent(title -> item.put("sourceTeamTaskTitle", title));
+            }
             if (Boolean.TRUE.equals(item.get("progressTrackingEnabled"))) {
                 // P06：详情页与列表使用同一口径的进度累计负荷。
                 BigDecimal progressLoad = jdbc.queryForObject("select coalesce(sum(completed_load),0) from schedule_progress_daily where schedule_id=? and user_id=?",
@@ -429,7 +591,7 @@ public class ScheduleService {
 
     @Transactional
     public Map<String, Object> updateSchedule(long id, long userId, Map<String, Object> req) {
-        Map<String, Object> current = requireSchedule(id, userId);
+        Map<String, Object> current = lockLinkedSchedule(id, userId);
         String title = req.containsKey("title") ? text(req, "title").trim() : String.valueOf(current.get("title"));
         String description = req.containsKey("description") ? text(req, "description") : Objects.toString(current.get("description"), "");
         String timeType = req.containsKey("timeType") ? text(req, "timeType") : String.valueOf(current.get("timeType"));
@@ -455,10 +617,23 @@ public class ScheduleService {
         if ("deadline_task".equals(timeType)) { startTime = null; endTime = null; }
         if ("duration_task".equals(timeType)) deadlineTime = null;
         validateScheduleTimes(timeType, startTime, endTime, deadlineTime);
+        String recovery = Recovery.type(req.getOrDefault("recoveryType", current.get("recoveryType")));
+        if (!Objects.equals(recovery, current.get("recoveryType")) && !"pending".equals(current.get("status")))
+            throw new BusinessException(400, "仅待办日程支持修改恢复类型");
         boolean currentProgressTracking = Boolean.TRUE.equals(current.get("progressTrackingEnabled"));
         boolean progressTrackingEnabled = req.containsKey("progressTrackingEnabled")
                 ? booleanValue(req.get("progressTrackingEnabled"))
                 : currentProgressTracking;
+        if (recovery != null && (progressTrackingEnabled || currentProgressTracking || current.get("sourceTeamTaskId") != null
+                || nullableText(current.get("seriesId")) != null || nullableText(req.get("rrule")) != null))
+            throw new BusinessException(400, "恢复日程不支持重复、每日进度或团队关联");
+        if (current.get("sourceTeamTaskId") != null) {
+            validateTeamMirrorFields(req, nullableText(req.get("rrule")), progressTrackingEnabled);
+            if (!timeType.equals(current.get("timeType")) || !Objects.equals(startTime, currentStartTime)
+                    || !Objects.equals(endTime, currentEndTime) || !Objects.equals(deadlineTime, currentDeadlineTime)) {
+                jdbc.update("update schedule set follow_team_time=false where id=?", id);
+            }
+        }
         validateProgressTracking(progressTrackingEnabled, timeType, nullableText(current.get("seriesId")));
         if (progressTrackingEnabled != currentProgressTracking) {
             if (!"pending".equals(current.get("status"))) {
@@ -470,8 +645,8 @@ public class ScheduleService {
         }
         Map<String, Object> group = req.containsKey("groupId") || req.containsKey("groupName") ? resolvePersonalTaskGroup(userId, req) : null;
         Integer sortOrder = group == null ? null : nextScheduleSortOrder(userId, longValue(group.get("id")));
-        jdbc.update("update schedule set title=?, description=?, group_id=coalesce(?,group_id), group_name=coalesce(?,group_name), sort_order=coalesce(?,sort_order), time_type=?, start_time=?, end_time=?, deadline_time=?, urgency_level=?, fatigue_level=?, fatigue_level_source=?, expected_minutes=?, progress_tracking_enabled=? where id=? and user_id=?",
-                title, description, group == null ? null : longValue(group.get("id")), group == null ? null : String.valueOf(group.get("name")), sortOrder, timeType, startTime, endTime, deadlineTime, urgencyLevel, fatigueLevel, fatigueLevelSource, expectedMinutes, progressTrackingEnabled, id, userId);
+        jdbc.update("update schedule set title=?, description=?, group_id=coalesce(?,group_id), group_name=coalesce(?,group_name), sort_order=coalesce(?,sort_order), time_type=?, start_time=?, end_time=?, deadline_time=?, urgency_level=?, fatigue_level=?, fatigue_level_source=?, expected_minutes=?, progress_tracking_enabled=?, recovery_type=? where id=? and user_id=?",
+                title, description, group == null ? null : longValue(group.get("id")), group == null ? null : String.valueOf(group.get("name")), sortOrder, timeType, startTime, endTime, deadlineTime, urgencyLevel, fatigueLevel, fatigueLevelSource, expectedMinutes, progressTrackingEnabled, recovery, id, userId);
         if (req.containsKey("remindAt") || req.containsKey("remindAts")) {
             cancelRestorableReminders("schedule", id, userId);
             createScheduleReminders(userId, id, req);
@@ -484,7 +659,7 @@ public class ScheduleService {
 
     @Transactional
     public void deleteSchedule(long id, long userId) {
-        Map<String, Object> current = requireSchedule(id, userId);
+        Map<String, Object> current = lockLinkedSchedule(id, userId);
         String seriesId = nullableText(current.get("seriesId"));
         LocalDate occurrenceDate = occurrenceDateOf(current);
         if (seriesId != null && occurrenceDate == null) {
@@ -507,18 +682,50 @@ public class ScheduleService {
         } else {
             jdbc.update("update schedule set deleted_at=utc_timestamp(), deleted_by=? where id=? and user_id=?", userId, id, userId);
         }
+        if (seriesId == null) jdbc.update("delete from schedule_attachment where user_id=? and schedule_id=?", userId, id);
         if (retainedSeriesAnchor) pausePendingReminders("schedule", id, userId);
         else cancelRestorableReminders("schedule", id, userId);
+        if ("completed".equals(current.get("status"))) returnTeamMirrorLoad(current, userId);
         recalculateScheduleDates(userId, current, null);
     }
 
     @Transactional
     public Map<String, Object> setScheduleStatus(long id, long userId, String status) {
-        Map<String, Object> schedule = requireSchedule(id, userId);
+        Map<String, Object> schedule = lockLinkedSchedule(id, userId);
         String current = String.valueOf(schedule.get("status"));
         if (!List.of("pending", "completed", "cancelled").contains(status)) throw new BusinessException(400, "status is invalid");
+        if (schedule.get("sourceTeamTaskId") != null && "completed".equals(current) && current.equals(status)) {
+            return Map.of("id", id, "status", status);
+        }
         if (current.equals(status)) throw new BusinessException(400, "schedule is already " + status);
         if (!"pending".equals(current) && !"pending".equals(status)) throw new BusinessException(400, "schedule must be restored before changing to " + status);
+        if (schedule.get("sourceTeamTaskId") instanceof Number sourceId) {
+            long taskId = sourceId.longValue();
+            if ("completed".equals(status)) {
+                Map<String, Object> source = teamTasks.getObject().lockPersonalScheduleSource(taskId, userId, false);
+                @SuppressWarnings("unchecked")
+                Map<String, Object> assignment = (Map<String, Object>) source.get("assignment");
+                if ("accepted".equals(assignment.get("status"))) {
+                    teamTasks.getObject().completeTeamTask(taskId, userId, Map.of("fatigueLevel", schedule.get("fatigueLevel")));
+                } else if ("completed".equals(assignment.get("status"))) {
+                    Map<String, Object> snapshot = jdbc.queryForMap("select completed_at,completed_fatigue_level,completed_fatigue_weight_snapshot from team_task_assignee where id=? for update", assignment.get("id"));
+                    jdbc.update("update team_task_assignee set completed_fatigue_weight=null where id=?", assignment.get("id"));
+                    Number level = (Number) snapshot.get("completed_fatigue_level");
+                    completeTeamMirror(id, userId, (Timestamp) snapshot.get("completed_at"),
+                            level == null ? null : level.intValue(), (BigDecimal) snapshot.get("completed_fatigue_weight_snapshot"));
+                } else {
+                    throw new BusinessException(409, "task is no longer assigned to you");
+                }
+                return Map.of("id", id, "status", status);
+            }
+            if ("cancelled".equals(current) && "pending".equals(status)) {
+                teamSettingService.requireEnabled();
+                teamTasks.getObject().lockPersonalScheduleSource(taskId, userId, true);
+                if (lockActiveTeamScheduleId(taskId, userId) != null) throw mirrorConflict();
+                jdbc.update("update schedule set follow_team_time=false where id=?", id);
+            }
+            if ("completed".equals(current)) returnTeamMirrorLoad(schedule, userId);
+        }
         if ("completed".equals(status) && Boolean.TRUE.equals(schedule.get("progressTrackingEnabled"))) {
             throw new BusinessException(400, "schedule with daily progress must be completed by submitting progress up to 100%");
         }
@@ -526,7 +733,7 @@ public class ScheduleService {
             Integer level = jdbc.queryForObject("select fatigue_level from schedule where id=? and user_id=?", Integer.class, id, userId);
             int completedLevel = level == null ? 3 : level;
             jdbc.update("update schedule set status=?, completed_at=utc_timestamp(), completed_fatigue_level=?, completed_fatigue_weight=? where id=? and user_id=?",
-                    status, completedLevel, fatigueService.currentWeight(userId, completedLevel), id, userId);
+                    status, schedule.get("recoveryType") == null ? completedLevel : null, schedule.get("recoveryType") == null ? fatigueService.currentWeight(userId, completedLevel) : null, id, userId);
         } else if ("pending".equals(status)) {
             jdbc.update("update schedule set status=?, completed_at=null, completed_fatigue_level=null, completed_fatigue_weight=null where id=? and user_id=?", status, id, userId);
         } else {
@@ -537,6 +744,13 @@ public class ScheduleService {
         Map<String, Object> updated = requireSchedule(id, userId);
         recalculateScheduleDates(userId, schedule, updated);
         return Map.of("id", id, "status", status);
+    }
+
+    private void returnTeamMirrorLoad(Map<String, Object> schedule, long userId) {
+        if (schedule.get("sourceTeamTaskId") != null) {
+            jdbc.update("update team_task_assignee set completed_fatigue_weight=completed_fatigue_weight_snapshot where task_id=? and user_id=? and status='completed' and is_active=true",
+                    schedule.get("sourceTeamTaskId"), userId);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1188,6 +1402,7 @@ public class ScheduleService {
             detachAndRemoveOccurrence(id, userId);
             cancelRestorableReminders("schedule", id, userId);
         }
+        jdbc.update("delete from schedule_attachment where user_id=? and series_id=?", userId, seriesId);
         // Detach kept (completed / cancelled) instances so the series no longer re-materializes.
         jdbc.update("update schedule set series_id=null, rrule=null, occurrence_date=null where series_id=? and user_id=? and deleted_at is null", seriesId, userId);
         jdbc.update("delete from schedule_series_exdate where series_id=?", seriesId);
@@ -1582,7 +1797,9 @@ public class ScheduleService {
             int urgency = rs.getInt("urgencyLevel");
             int fatigue = rs.getInt("fatigueLevel");
             m.put("urgencyLevel", urgency); m.put("urgencyLabel", urgencyLabel(urgency));
-            m.put("fatigueLevel", fatigue); m.put("fatigueLabel", fatigueLabel(fatigue)); m.put("fatigueWeight", fatigueWeight(fatigue));
+            String recovery = rs.getString("recoveryType");
+            m.put("recoveryType", recovery);
+            m.put("fatigueLevel", fatigue); m.put("fatigueLabel", recovery == null ? fatigueLabel(fatigue) : Recovery.label(recovery)); m.put("fatigueWeight", recovery == null ? fatigueWeight(fatigue) : 0);
             m.put("completedAt", iso(rs.getTimestamp("completedAt"))); m.put("completedFatigueLevel", rs.getObject("completedFatigueLevel"));
             m.put("completedFatigueWeight", rs.getObject("completedFatigueWeight"));
             m.put("rrule", rs.getString("rrule")); m.put("seriesId", rs.getString("seriesId"));
@@ -1593,12 +1810,15 @@ public class ScheduleService {
             // 阶段 3：预计投入时长与疲劳等级来源（user / duration_estimated / default）
             m.put("expectedMinutes", rs.getObject("expectedMinutes") == null ? null : rs.getInt("expectedMinutes"));
             m.put("fatigueLevelSource", rs.getString("fatigueLevelSource"));
+            m.put("sourceType", rs.getString("sourceType"));
+            m.put("sourceTeamTaskId", rs.getObject("sourceTeamTaskId"));
+            m.put("followTeamTime", rs.getBoolean("followTeamTime"));
             m.put("status", rs.getString("status")); m.put("createdAt", iso(rs.getTimestamp("createdAt"))); return m;
         };
     }
 
     private static String scheduleSelect() {
-        return "select id,user_id userId,title,description,group_id groupId,group_name groupName,sort_order sortOrder,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,rrule,series_id seriesId,occurrence_date occurrenceDate,progress_tracking_enabled progressTrackingEnabled,progress_percent progressPercent,progress_completed_date progressCompletedDate,expected_minutes expectedMinutes,fatigue_level_source fatigueLevelSource,created_at createdAt";
+        return "select id,recovery_type recoveryType,user_id userId,title,description,group_id groupId,group_name groupName,sort_order sortOrder,time_type timeType,start_time startTime,end_time endTime,deadline_time deadlineTime,status,urgency_level urgencyLevel,fatigue_level fatigueLevel,completed_at completedAt,completed_fatigue_level completedFatigueLevel,completed_fatigue_weight completedFatigueWeight,rrule,series_id seriesId,occurrence_date occurrenceDate,progress_tracking_enabled progressTrackingEnabled,progress_percent progressPercent,progress_completed_date progressCompletedDate,expected_minutes expectedMinutes,fatigue_level_source fatigueLevelSource,source_type sourceType,source_team_task_id sourceTeamTaskId,follow_team_time followTeamTime,created_at createdAt";
     }
 
     private Map<Long, Integer> personalGroupOrder(long userId) {
@@ -1662,7 +1882,8 @@ public class ScheduleService {
         }
         List<String> keys;
         if ("urgency".equals(viewMode) || "fatigue".equals(viewMode)) {
-            keys = LEVEL_SECTION_KEYS;
+            keys = new ArrayList<>(LEVEL_SECTION_KEYS);
+            if (grouped.containsKey("recovery")) keys.add("recovery");
         } else {
             keys = new ArrayList<>(grouped.keySet());
             keys.sort(Comparator.comparingInt((String key) -> ranks.getOrDefault(key, Integer.MAX_VALUE)).thenComparing(key -> key));
@@ -1718,6 +1939,7 @@ public class ScheduleService {
     }
 
     private static BigDecimal completedLoad(Map<String, Object> item) {
+        if (item.get("recoveryType") != null) return BigDecimal.ZERO;
         // P06：进度任务的完成负荷只取每日记录的累计值，不回退到计划疲劳权重。
         if (Boolean.TRUE.equals(item.get("progressTrackingEnabled"))) {
             return loadDecimal(item.get("progressCompletedLoad"), BigDecimal.ZERO);
@@ -1742,6 +1964,7 @@ public class ScheduleService {
     }
 
     private static String sectionLabel(String viewMode, String raw) {
+        if ("recovery".equals(raw) && ("urgency".equals(viewMode) || "fatigue".equals(viewMode))) return "恢复精力";
         if ("urgency".equals(viewMode)) return urgencyLabel(Integer.parseInt(raw));
         if ("fatigue".equals(viewMode)) return fatigueLabel(Integer.parseInt(raw));
         if ("group".equals(viewMode)) return COMPLETED_GROUP_SECTION.equals(raw) ? "已完成" : raw;
@@ -1761,6 +1984,7 @@ public class ScheduleService {
     }
 
     private static String sectionRaw(Map<String, Object> item, String viewMode, ZoneId zone) {
+        if (item.get("recoveryType") != null && ("urgency".equals(viewMode) || "fatigue".equals(viewMode))) return "recovery";
         return switch (viewMode) {
             case "urgency" -> String.valueOf(intValue(item.get("urgencyLevel"), 3));
             case "fatigue" -> String.valueOf(intValue(item.get("fatigueLevel"), 3));
@@ -1953,13 +2177,14 @@ public class ScheduleService {
         Map<Integer, BigDecimal> cache = new HashMap<>();
         for (Map<String, Object> row : rows) {
             int level = intValue(row.get("fatigueLevel"), 3);
-            row.put("fatigueWeight", cache.computeIfAbsent(level, value -> fatigueService.currentWeight(userId, value)));
+            row.put("fatigueWeight", row.get("recoveryType") != null ? BigDecimal.ZERO : cache.computeIfAbsent(level, value -> fatigueService.currentWeight(userId, value)));
         }
     }
 
     private static boolean actualLoadChanged(Map<String, Object> before, Map<String, Object> after) {
         boolean beforeCompleted = before != null && "completed".equals(before.get("status"));
         boolean afterCompleted = after != null && "completed".equals(after.get("status"));
+        if ((before == null || before.get("recoveryType") != null) && (after == null || after.get("recoveryType") != null)) return false;
         if (beforeCompleted != afterCompleted) return true;
         if (!beforeCompleted) return false;
         return !Objects.equals(before.get("completedAt"), after.get("completedAt"))
@@ -2129,8 +2354,9 @@ public class ScheduleService {
                 .append("X-WR-CALNAME:Dayliane\r\n")
                 .append("X-WR-TIMEZONE:").append(zone.getId()).append("\r\n");
 
-        String scheduleSql = "select id,title,description,time_type,start_time,end_time,deadline_time,rrule,series_id,occurrence_date from schedule where user_id=? and deleted_at is null and status='pending'";
+        String scheduleSql = "select id,title,description,time_type,start_time,end_time,deadline_time,rrule,series_id,occurrence_date,source_team_task_id from schedule where user_id=? and deleted_at is null and status='pending'";
         Map<String, List<Map<String, Object>>> seriesGroups = new LinkedHashMap<>();
+        Map<Long, LocalDate> mirrorDates = new HashMap<>();
         for (Map<String, Object> row : jdbc.queryForList(scheduleSql, userId)) {
             if (blank(nullableText(row.get("series_id"))) || blank(nullableText(row.get("rrule")))) {
                 Timestamp start = ts(row.get("start_time"));
@@ -2140,6 +2366,9 @@ public class ScheduleService {
                 Timestamp dtstart = "deadline_task".equals(timeType) ? deadline : start;
                 Timestamp dtend = "duration_task".equals(timeType) ? end : null;
                 if (dtstart == null) continue;
+                if (row.get("source_team_task_id") instanceof Number source) {
+                    mirrorDates.put(source.longValue(), dtstart.toInstant().atZone(zone).toLocalDate());
+                }
                 appendVevent(ics, "schedule-" + row.get("id") + "@dayliane", String.valueOf(row.get("title")),
                         nullableStr(row.get("description")), dtstart, dtend, zone);
                 continue;
@@ -2160,6 +2389,7 @@ public class ScheduleService {
                 Timestamp deadline = ts(row.get("deadline_time"));
                 Timestamp dtstart = start != null ? start : deadline;
                 if (dtstart == null) continue;
+                if (dtstart.toInstant().atZone(zone).toLocalDate().equals(mirrorDates.get(longValue(row.get("id"))))) continue;
                 Timestamp dtend = (start != null && deadline != null && !deadline.equals(start)) ? deadline : null;
                 appendVevent(ics, "team-task-" + row.get("id") + "@dayliane", String.valueOf(row.get("title")),
                         nullableStr(row.get("description")), dtstart, dtend, zone);

@@ -34,14 +34,17 @@ public class AdminService {
     private final FatigueService fatigueService;
     private final ObjectMapper objectMapper;
     private final RefreshTokenStore refreshTokenStore;
+    private final org.springframework.beans.factory.ObjectProvider<com.dayliane.schedule.ScheduleService> schedules;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
     public AdminService(JdbcTemplate jdbc, FatigueService fatigueService, ObjectMapper objectMapper,
-                        RefreshTokenStore refreshTokenStore) {
+                        RefreshTokenStore refreshTokenStore,
+                        org.springframework.beans.factory.ObjectProvider<com.dayliane.schedule.ScheduleService> schedules) {
         this.jdbc = jdbc;
         this.fatigueService = fatigueService;
         this.objectMapper = objectMapper;
         this.refreshTokenStore = refreshTokenStore;
+        this.schedules = schedules;
     }
 
     // ==================== Admin user management ====================
@@ -573,6 +576,7 @@ public class AdminService {
         }
         int updated = jdbc.update("update team_task set status='cancelled', updated_by=? where id=? and status=? and deleted_at is null", adminId, taskId, currentStatus);
         if (updated == 0) throw new BusinessException(409, "task status has changed");
+        schedules.getObject().correctTeamMirrors(taskId, null, false, false);
         jdbc.update("insert into team_task_event (task_id, actor_id, actor_type, event_type, content) values (?,?,'admin',?,?)", taskId, adminId, "cancelled", "管理员取消了任务");
         jdbc.update("update reminder set status='paused' where target_type='team_task' and target_id=? and status='pending'", taskId);
         Map<String, Object> after = adminTeamTaskDetail(taskId);
@@ -626,6 +630,8 @@ public class AdminService {
             updated = jdbc.update("update team_task_assignee set status=?, completed_at=null, completed_fatigue_level=null, completed_fatigue_weight=null, accepted_at=null, rejected_at=utc_timestamp(), status_updated_by=?, status_updated_at=utc_timestamp() where id=? and task_id=? and is_active=true", status, adminId, assigneeId, taskId);
         }
         if (updated == 0) throw new BusinessException(409, "assignee not found or state has changed");
+        jdbc.update("update team_task_assignee set completed_fatigue_weight_snapshot=null where id=?", assigneeId);
+        schedules.getObject().correctTeamMirrors(taskId, correctedUserId, "accepted".equals(status), true);
         fatigueService.touchDataRevision(correctedUserId);
         recalculateAdminTeamTaskStatus(taskId);
         syncAdminAssigneeReminders(taskId, assigneeId, status);
@@ -639,6 +645,13 @@ public class AdminService {
     public Map<String, Object> adminSetScheduleStatus(long adminId, long scheduleId, String status, String ipAddress, String userAgent) {
         if (!List.of("pending", "completed", "cancelled").contains(status)) throw new BusinessException(400, "status is invalid");
         Map<String, Object> before = adminScheduleDetail(scheduleId);
+        Long sourceTask = jdbc.queryForObject("select source_team_task_id from schedule where id=?", Long.class, scheduleId);
+        if (sourceTask != null) {
+            schedules.getObject().setScheduleStatus(scheduleId, longValue(before.get("userId")), status);
+            Map<String, Object> after = adminScheduleDetail(scheduleId);
+            writeAdminOperationLog(adminId, "set_schedule_status", "schedule", scheduleId, before, after, ipAddress, userAgent);
+            return after;
+        }
         String currentStatus = String.valueOf(before.get("status"));
         if (currentStatus.equals(status)) throw new BusinessException(400, "schedule already has requested status");
         boolean validTransition = "pending".equals(currentStatus)

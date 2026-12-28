@@ -1,21 +1,27 @@
 <script setup lang="ts">
+import { useCatStore } from '@/stores/cat'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useToast } from '@/stores/toast'
 import StateBlock from '@/components/StateBlock.vue'
+import TeamTaskTimeFields from '@web/components/TeamTaskTimeFields.vue'
+import { teamTaskTimes, validateTeamTaskTime } from '@/utils/teamTaskTime'
+import type { TimeType } from '@web/types'
 import type { FatigueProfile, ScheduleLevel, TaskGroup, TeamTask, UserProfile } from '@web/types'
 import {
   canCorrectTeamTaskAssignee,
   canDeleteTeamTask,
   formatTime,
   setDisplayTimezone,
+  timeTypeLabel,
   toDatetimeLocalInTimezone,
   zonedDateTimeToIso,
 } from '@web/utils/helpers'
 
 const route = useRoute()
 const router = useRouter()
+const cat = useCatStore()
 const auth = useAuthStore()
 const toast = useToast()
 
@@ -32,7 +38,7 @@ const userTimezone = ref('')
 const editOpen = ref(false)
 const editSaving = ref(false)
 const taskGroups = ref<TaskGroup[]>([])
-const editForm = ref({ title: '', description: '', groupId: '', startTime: '', deadlineTime: '', remindAt: '' })
+const editForm = ref({ title: '', description: '', groupId: '', timeType: '' as TimeType | '', startTime: '', deadlineTime: '', remindAt: '' })
 const initialRemindAt = ref('')
 
 async function startEdit() {
@@ -49,6 +55,7 @@ async function startEdit() {
     title: task.value.title,
     description: task.value.description || '',
     groupId: String(task.value.groupId || ''),
+    timeType: task.value.timeType || '',
     startTime: task.value.startTime ? toDatetimeLocalInTimezone(task.value.startTime, tz) : '',
     deadlineTime: task.value.deadlineTime ? toDatetimeLocalInTimezone(task.value.deadlineTime, tz) : '',
     remindAt: task.value.pendingReminders?.[0]?.remindAt
@@ -65,15 +72,19 @@ async function saveEdit() {
     toast.error('请填写标题并选择分组')
     return
   }
+  const timeError = validateTeamTaskTime(editForm.value)
+  if (timeError) { toast.error(timeError); return }
   editSaving.value = true
   try {
     const tz = userTimezone.value
+    const times = teamTaskTimes(editForm.value)
     const payload: Record<string, any> = {
       title: editForm.value.title.trim(),
       description: editForm.value.description,
       groupId: Number(editForm.value.groupId),
-      startTime: zonedDateTimeToIso(editForm.value.startTime, tz),
-      deadlineTime: zonedDateTimeToIso(editForm.value.deadlineTime, tz),
+      ...times,
+      startTime: zonedDateTimeToIso(times.startTime, tz),
+      deadlineTime: zonedDateTimeToIso(times.deadlineTime, tz),
     }
     // 提醒时间仅在有变化时提交，与 web 端口径一致
     if (editForm.value.remindAt !== initialRemindAt.value) {
@@ -198,6 +209,7 @@ async function submitComplete(level: ScheduleLevel | null) {
       body: level !== null ? JSON.stringify({ fatigueLevel: level }) : undefined,
     })
     completeOpen.value = false
+    cat.note('/tasks/' + task.value.id)
     toast.success('任务已完成')
     await load()
   } catch (e: any) {
@@ -249,9 +261,11 @@ onMounted(load)
         <p class="card-detail">{{ task.teamName }} · {{ task.groupName }} · 创建人 {{ task.creatorName }}</p>
         <p v-if="permissionHint" class="card-detail permission-hint">{{ permissionHint }}</p>
         <p class="card-detail">
-          <template v-if="task.deadlineTime">截止 {{ formatTime(task.deadlineTime) }}</template>
-          <template v-else-if="task.startTime">开始 {{ formatTime(task.startTime) }}</template>
-          <template v-else>未设置时间</template>
+          <template v-if="task.timeType">{{ timeTypeLabel(task.timeType) }} · </template>
+          <template v-if="task.startTime">{{ task.timeType === 'point_event' ? '发生' : '开始' }} {{ formatTime(task.startTime) }}</template>
+          <template v-if="task.startTime && task.deadlineTime"> · </template>
+          <template v-if="task.deadlineTime">{{ task.timeType === 'duration_task' ? '结束' : '截止' }} {{ formatTime(task.deadlineTime) }}</template>
+          <template v-if="!task.startTime && !task.deadlineTime">未设置时间</template>
         </p>
         <p v-if="task.description" class="ticket-text">{{ task.description }}</p>
 
@@ -345,14 +359,9 @@ onMounted(load)
           <span>描述</span>
           <textarea v-model="editForm.description" rows="3"></textarea>
         </label>
-        <label class="field">
-          <span>截止时间（{{ userTimezone }}）</span>
-          <input v-model="editForm.deadlineTime" type="datetime-local" />
-        </label>
-        <label class="field">
-          <span>开始时间</span>
-          <input v-model="editForm.startTime" type="datetime-local" />
-        </label>
+        <div class="task-time-fields">
+          <TeamTaskTimeFields v-model:time-type="editForm.timeType" v-model:start-time="editForm.startTime" v-model:deadline-time="editForm.deadlineTime" :allow-legacy="!task.timeType" />
+        </div>
         <label class="field">
           <span>提醒时间</span>
           <input v-model="editForm.remindAt" type="datetime-local" />
@@ -449,3 +458,14 @@ onMounted(load)
     </template>
   </div>
 </template>
+
+<style scoped>
+.task-time-fields {
+  display: grid;
+  gap: 12px;
+}
+.task-time-fields :deep(label) {
+  display: grid;
+  gap: 6px;
+}
+</style>

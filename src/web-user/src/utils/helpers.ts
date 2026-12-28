@@ -94,6 +94,7 @@ export function currentDateParts(timezone = displayTimezone) {
 export function toSchedulePayload(input: ScheduleForm, timezone = displayTimezone) {
   const out: Record<string, any> = {
     title: input.title,
+    ...(input.recoveryType !== undefined ? { recoveryType: input.recoveryType } : {}),
     description: input.description || '',
     groupId: Number(input.groupId) || null,
     groupName: input.groupName,

@@ -53,6 +53,18 @@ export interface OfflineSnapshot {
 
 export type OfflineSnapshotMap = Record<string, OfflineSnapshot>
 
+/** Used only to partition local caches. Server requests still validate the token. */
+export function offlineUserId(token: string): number | null {
+  try {
+    const encoded = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    const payload = JSON.parse(atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '=')))
+    const userId = Number(payload.sub)
+    return Number.isSafeInteger(userId) && userId > 0 ? userId : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * 选取可水合的快照：仅用户时区"当天"快照可用，多份时取最新。
  * 重复日程物化实例只做短期缓存——隔天快照直接弃用，恢复在线后强制走网络刷新。
@@ -61,10 +73,12 @@ export function pickHydrationSnapshot(
   map: OfflineSnapshotMap,
   timezone: string,
   now = Date.now(),
+  userId?: number | null,
 ): OfflineSnapshot | null {
+  if (!userId) return null
   const todayKey = dateKeyInTimezone(now, timezone)
   const candidates = Object.values(map || {})
-    .filter(snap => snap && typeof snap.savedAt === 'string'
+    .filter(snap => snap && snap.userId === userId && typeof snap.savedAt === 'string'
       && !Number.isNaN(Date.parse(snap.savedAt))
       && dateKeyInTimezone(Date.parse(snap.savedAt), timezone) === todayKey)
     .sort((a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt))

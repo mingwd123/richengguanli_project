@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import AuthBrand from '@/components/AuthBrand.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
@@ -12,6 +13,7 @@ const form = reactive({ email: '', code: '', nickname: '', phone: '', password: 
 const registrationEnabled = ref(true)
 const sendingCode = ref(false)
 const countdown = ref(0)
+const visible = ref(false)
 const submitting = ref(false)
 const errorMessage = ref('')
 let countdownTimer: ReturnType<typeof setInterval> | null = null
@@ -83,10 +85,7 @@ async function submit() {
 
 <template>
   <div class="auth-page">
-    <header class="auth-brand">
-      <h1>创建账号</h1>
-      <p>使用邮箱验证码注册 dayline</p>
-    </header>
+    <AuthBrand register />
 
     <p v-if="!registrationEnabled" class="form-error" role="alert">当前暂未开放注册，请联系管理员</p>
 
@@ -109,12 +108,12 @@ async function submit() {
         <input v-model="form.nickname" type="text" autocomplete="nickname" placeholder="怎么称呼你" />
       </label>
       <label class="field">
-        <span>密码</span>
-        <input v-model="form.password" type="password" autocomplete="new-password" placeholder="至少 8 位" />
+        <span class="password-label">密码<button type="button" :aria-pressed="visible" @click.prevent="visible = !visible">{{ visible ? '隐藏密码' : '显示密码' }}</button></span>
+        <input v-model="form.password" :type="visible ? 'text' : 'password'" autocomplete="new-password" placeholder="至少 8 位" />
       </label>
       <label class="field">
         <span>确认密码</span>
-        <input v-model="form.confirmPassword" type="password" autocomplete="new-password" placeholder="再次输入密码" />
+        <input v-model="form.confirmPassword" :type="visible ? 'text' : 'password'" autocomplete="new-password" placeholder="再次输入密码" />
       </label>
 
       <p v-if="errorMessage" class="form-error" role="alert">{{ errorMessage }}</p>
