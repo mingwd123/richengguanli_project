@@ -1,20 +1,50 @@
 package com.dayliane.schedule;
 
+import com.dayliane.admin.AnalyticsRange;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
+import java.time.LocalDate;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @EnabledIfEnvironmentVariable(named = "DAYLIANE_TEST_MYSQL_URL", matches = ".+")
 class MySqlFlywayMigrationPathTests {
+
+    @Test
+    void productionSessionWritesUtcEvenOnLocalTimeHosts() throws Exception {
+        var yaml = new YamlPropertiesFactoryBean();
+        yaml.setResources(new ClassPathResource("application-prod.yml"));
+        String template = yaml.getObject().getProperty("spring.datasource.url");
+        String adminUrl = requiredEnvironment("DAYLIANE_TEST_MYSQL_URL");
+        String url = adminUrl + (adminUrl.contains("?") ? "&" : "?")
+                + template.substring(template.indexOf('?') + 1);
+        var jdbc = new JdbcTemplate(new DriverManagerDataSource(url,
+                requiredEnvironment("DAYLIANE_TEST_MYSQL_USERNAME"),
+                System.getenv().getOrDefault("DAYLIANE_TEST_MYSQL_PASSWORD", "")));
+        assertThat(jdbc.queryForObject("select @@session.time_zone", String.class)).isIn("+00:00", "UTC");
+        assertThat(jdbc.queryForObject("select now() = utc_timestamp()", Boolean.class)).isTrue();
+        var day = LocalDate.of(2024, 3, 8);
+        var range = new AnalyticsRange(day, day);
+        assertThat(jdbc.queryForList("""
+                select date_format(ts, '%Y-%m-%d %H:%i:%s') from (
+                    select cast('2024-03-07 23:59:59' as datetime) ts
+                    union all select cast('2024-03-08 00:00:00' as datetime)
+                    union all select cast('2024-03-08 23:59:59' as datetime)
+                    union all select cast('2024-03-09 00:00:00' as datetime)
+                ) events where ts >= ? and ts < ? order by ts
+                """, String.class, range.start(), range.end()))
+                .containsExactly("2024-03-08 00:00:00", "2024-03-08 23:59:59");
+    }
 
     @Test
     void productionMigrationsUpgradeVersion22SchemaThroughLatestVersion() throws Exception {
@@ -111,7 +141,9 @@ class MySqlFlywayMigrationPathTests {
         int query = adminUrl.indexOf('?');
         String base = query < 0 ? adminUrl : adminUrl.substring(0, query);
         String suffix = query < 0 ? "" : adminUrl.substring(query);
-        return (base.endsWith("/") ? base : base + "/") + database + suffix;
+        // The admin URL may already select a catalog such as /mysql.
+        int slash = base.indexOf('/', "jdbc:mysql://".length());
+        return (slash < 0 ? base : base.substring(0, slash)) + "/" + database + suffix;
     }
 
     private String requiredEnvironment(String name) {

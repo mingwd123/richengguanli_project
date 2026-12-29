@@ -2,8 +2,8 @@ package com.dayliane.admin;
 
 import com.dayliane.common.BusinessException;
 
-import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
@@ -23,8 +23,9 @@ public record AnalyticsRange(LocalDate from, LocalDate to) {
         }
     }
 
-    public Timestamp start() { return Timestamp.valueOf(from.atStartOfDay()); }
-    public Timestamp end() { return Timestamp.valueOf(to.plusDays(1).atStartOfDay()); }
+    // DATETIME columns store UTC wall time. Timestamp.valueOf would first apply the JVM zone.
+    public LocalDateTime start() { return from.atStartOfDay(); }
+    public LocalDateTime end() { return to.plusDays(1).atStartOfDay(); }
     public Map<String, Object> metadata() {
         return Map.of("dateFrom", from.toString(), "dateTo", to.toString(), "timezone", "UTC");
     }

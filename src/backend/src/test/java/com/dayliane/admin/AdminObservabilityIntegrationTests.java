@@ -143,7 +143,9 @@ class AdminObservabilityIntegrationTests {
         long other = insertUser("other@example.com");
         for (int i = 0; i < 121; i++) insertRisk(user);
         insertRisk(other);
-        LocalDate day = LocalDate.now(java.time.ZoneOffset.UTC);
+        // The next UTC midnight belongs to the following reporting day, regardless of JVM timezone.
+        jdbc.update("update security_event set created_at='2024-03-09 00:00:00' where id=?", insertRisk(user));
+        LocalDate day = LocalDate.of(2024, 3, 8);
         Map<String, Object> result = inspection.export("security", "login-anomalies", new AnalyticsRange(day, day), null, "", user);
         List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("items");
         assertThat(rows).hasSize(121);
@@ -156,9 +158,9 @@ class AdminObservabilityIntegrationTests {
     @SuppressWarnings("unchecked")
     void registrationPaginationKeepsFullRangeTotals() {
         long user = insertUser("register-groups@example.com");
-        for (int i = 0; i < 25; i++) jdbc.update("insert into security_event (user_id,event_type,ip_address,ip_segment,risk_level,reason) "
-                + "values (?,'registration','127.0.0.1',?,'low','self_registration')", user, "10.0." + i + ".0/24");
-        LocalDate day = LocalDate.now(java.time.ZoneOffset.UTC);
+        for (int i = 0; i < 25; i++) jdbc.update("insert into security_event (user_id,event_type,ip_address,ip_segment,risk_level,reason,created_at) "
+                + "values (?,'registration','127.0.0.1',?,'low','self_registration','2024-03-08 23:59:59')", user, "10.0." + i + ".0/24");
+        LocalDate day = LocalDate.of(2024, 3, 8);
         Map<String, Object> result = analytics.registrations(new AnalyticsRange(day, day), 2, 20);
         assertThat(result).containsEntry("total", 25L);
         assertThat((List<?>) result.get("items")).hasSize(5);
@@ -215,8 +217,8 @@ class AdminObservabilityIntegrationTests {
     }
 
     private long insertRisk(long user) {
-        jdbc.update("insert into security_event (user_id,event_type,ip_address,ip_segment,risk_level,reason) "
-                + "values (?,'login_failure','127.0.0.1','127.0.0.0/24','high','frequent_failures')", user);
+        jdbc.update("insert into security_event (user_id,event_type,ip_address,ip_segment,risk_level,reason,created_at) "
+                + "values (?,'login_failure','127.0.0.1','127.0.0.0/24','high','frequent_failures','2024-03-08 00:00:00')", user);
         return jdbc.queryForObject("select max(id) from security_event", Long.class);
     }
 
