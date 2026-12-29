@@ -68,6 +68,7 @@ onMounted(load)
           <button class="ghost-button" type="button" @click="copyInviteCode">复制</button>
         </div>
         <p class="card-detail">{{ team.memberCount }} 名成员 · {{ team.activeTaskCount }} 个进行中任务</p>
+        <RouterLink v-if="team.myRole==='owner'||team.myRole==='admin'" :to="'/community?recruit=manage&team='+team.id">社区招募与审批 ›</RouterLink>
       </section>
 
       <section class="card">

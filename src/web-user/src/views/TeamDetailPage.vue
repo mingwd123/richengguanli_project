@@ -16,17 +16,19 @@ const tasks = ref<MyTask[]>([])
 const loading = ref(false)
 const newInviteCode = ref('')
 
-const team = computed<Team | undefined>(() => store.teams.find(t => String(t.id) === props.id))
+const detail = ref<Team>()
+const team = computed<Team | undefined>(() => detail.value ?? store.teams.find(t => String(t.id) === props.id))
 const isOwnerOrAdmin = computed(() => team.value?.myRole === 'owner' || team.value?.myRole === 'admin')
 
 async function loadMembers() {
   loading.value = true
   try {
     const [memberData, taskData] = await Promise.all([
-      store.request<{ list: TeamMember[] }>(`/teams/${props.id}/members`),
+      store.request<Team & {members:TeamMember[]}>(`/teams/${props.id}`),
       store.request<{ list: MyTask[] }>(`/teams/${props.id}/tasks?size=100`),
     ])
-    members.value = memberData.list || []
+    detail.value=memberData
+    members.value = memberData.members || []
     tasks.value = taskData.list || []
   } catch (e: any) {
     store.notify(e.message || '加载成员列表失败')
@@ -73,6 +75,7 @@ onMounted(loadMembers)
       <section class="settings-card" style="margin-top:16px">
         <div class="section-head">
           <h2>{{ team.name }}</h2>
+          <RouterLink v-if="isOwnerOrAdmin" :to="'/community?recruit=manage&team='+team.id">社区招募与审批 ›</RouterLink>
           <span :class="['tag', team.myRole === 'owner' ? 'danger' : team.myRole === 'admin' ? 'warning' : 'blue']">{{ statusLabel(team.myRole) }}</span>
         </div>
 

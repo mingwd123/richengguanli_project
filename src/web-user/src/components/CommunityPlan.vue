@@ -5,10 +5,11 @@ import { useCommunityStore, type CommunityPost } from '../stores/community'
 import { dateKeyInTimezone } from '../utils/helpers'
 
 interface Preview { timezone: string; dates: string[]; conflicts: string[]; conflictVersion: string; scores: { date: string; before: number; after: number }[] }
-const props = defineProps<{ post: CommunityPost }>()
+const props = defineProps<{ post: Pick<CommunityPost, "id"|"items">; initialStart?:string }>()
 const app = useCommunityClient()
 const community = useCommunityStore()
-const start = ref(dateKeyInTimezone())
+const emit=defineEmits<{imported:[]}>()
+const start = ref(props.initialStart||dateKeyInTimezone())
 const rows = ref(props.post.items.map((item, index) => ({ ...item, index, checked: true })))
 const pending = ref(false)
 const error = ref('')
@@ -21,6 +22,14 @@ const draft = computed(() => ({
 }))
 watch(draft, () => { preview.value = null; error.value = ''; acceptConflicts.value = false }, { flush: 'sync' })
 
+function resetRows(light=false) {
+  const selectedDays=new Set<number>()
+  rows.value=props.post.items.map((item,index)=>{
+    const checked=!light || !selectedDays.has(item.day)
+    selectedDays.add(item.day)
+    return {...item,index,checked}
+  })
+}
 async function submit() {
   if (pending.value || !draft.value.selected.length) return
   if (preview.value?.conflicts?.length && !acceptConflicts.value) return
@@ -37,7 +46,8 @@ async function submit() {
         ...payload, acceptedConflicts: acceptConflicts.value ? preview.value.conflictVersion : undefined
       })
       completed.value = ids.length
-      void app.loadAll().catch(() => app.notify('导入已完成，请刷新日程查看'))
+      emit("imported")
+      void app.loadAll?.().catch(() => app.notify('导入已完成，请刷新日程查看'))
     }
   } catch (e) {
     if (preview.value) {
@@ -56,6 +66,11 @@ async function submit() {
   <form v-else class="plan-block" @submit.prevent="submit">
     <fieldset :disabled="pending">
       <div class="row"><strong>选择要加入的事项</strong><label>开始日期 <input v-model="start" type="date" required /></label></div>
+      <div class="row" v-if="rows.length>1">
+        <button type="button" @click="resetRows()">恢复原计划</button>
+        <button v-if="new Set(rows.map(row=>row.day)).size<rows.length" type="button" @click="resetRows(true)">每天只选首项</button>
+        <small>已选 {{draft.selected.length}} 项 · {{rows.reduce((n,row)=>n+(row.checked?row.minutes:0),0)}} 分钟</small>
+      </div>
       <div v-for="row in rows" :key="row.index" class="plan-row">
         <label class="item"><input v-model="row.checked" type="checkbox" /> 第 {{ row.day }} 天 · {{ row.title }}（{{ row.minutes }} 分钟）</label>
         <label>开始<input v-model="row.time" type="time" :disabled="!row.checked" required /></label>
@@ -63,7 +78,7 @@ async function submit() {
           <option v-for="n in 5" :key="n" :value="n">{{ n }} 级</option>
         </select></label>
       </div>
-      <div v-if="preview" aria-live="polite">
+      <div v-if="preview" class="plan-preview" aria-live="polite">
         <strong>导入预览 · {{ preview.timezone }}</strong>
         <p v-for="s in preview.scores" :key="s.date" :class="{ elevated: s.after >= 70 }">
           {{ s.date }}　预计负荷 {{ s.before }} → {{ s.after }} 分 {{ s.after >= 70 ? ' · 建议留出休息时间' : '' }}
@@ -90,8 +105,10 @@ async function submit() {
 .conflicts label { display:flex; align-items:center; gap:8px }
 .conflicts input { width:16px; height:16px }
 fieldset { padding:0; margin:0; border:0; min-width:0; display:grid; gap:12px }
-.item { flex:1 1 185px; display:flex; gap:8px; align-items:center; font-size:14px }
-.item input { width:16px; flex:none }
+.plan-row label.item { flex:1 1 185px; display:flex; gap:9px; align-items:center; align-self:center; font-size:14px; line-height:1.6; cursor:pointer }
+.item input { width:16px; height:16px; margin:0; flex:none; accent-color:var(--primary) }
+.plan-preview { display:grid; gap:8px; border-top:1px solid var(--border); padding-top:14px }
+.plan-preview p { margin:0; line-height:1.6 }
 .row label { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
 .elevated { color:var(--warning, #b45309) }
 </style>

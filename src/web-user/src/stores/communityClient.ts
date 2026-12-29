@@ -7,7 +7,10 @@ export interface CommunityClient {
   readonly profile: { id: number } | null
   readonly schedulesPath?: string
   request<T>(path: string, options?: RequestInit): Promise<T>
-  loadAll(): Promise<void>
+  // Mobile loads the profile on entry and fetches schedules when the schedule page opens.
+  loadProfile?(): Promise<void>
+  loadAll?(): Promise<void>
+  loadUnreadCount?(silent?:boolean): Promise<unknown>
   notify(message: string): void
 }
 

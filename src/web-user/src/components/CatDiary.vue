@@ -47,7 +47,7 @@ function share(){
   try{
     const k='dayliane.community.draft.v1.'+props.uid
     if(localStorage.getItem(k)){error.value='已有社区草稿，处理后再分享，以免覆盖。';return}
-    localStorage.setItem(k,JSON.stringify({title:selected.value+' · 我的陪伴日记',content:diaryText(entry.value),category:'',items:[]}))
+    localStorage.setItem(k,JSON.stringify({title:selected.value+' · 我的陪伴日记',content:diaryText(entry.value),category:'生活日常',kind:'猫猫日记',tags:'猫猫日记',items:[]}))
     emit('leave')
     void router.push('/community?diary=1')
   }catch{error.value='无法保存社区草稿，请检查本机存储。'}

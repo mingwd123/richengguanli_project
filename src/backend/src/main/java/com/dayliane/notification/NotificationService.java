@@ -36,7 +36,39 @@ public class NotificationService {
     }
 
     public Map<String, Object> listNotifications(long userId, int page, int size, Boolean isRead, String sort) {
-        String where = " from notification where user_id=:userId and deleted_at is null" + USER_NOTIFICATION_VISIBILITY;
+        return list(userId,page,size,isRead,sort,"");
+    }
+
+    public Map<String,Object> interactions(long userId, int page, String filter) {
+        String clause = switch (filter) {
+            case "all","unread" -> "";
+            case "recruit" -> " and related_type in ('recruit_request','recruit_result')";
+            case "likes" -> " and related_type='community_like'";
+            case "follows" -> " and related_type='community_follow'";
+            case "comments" -> " and related_type in ('community_post','community_reply')";
+            default -> throw new BusinessException(400,"未知互动类型");
+        };
+        return list(userId,page,15,"unread".equals(filter)?Boolean.FALSE:null,"created_desc",
+                " and type='community' and related_type<>'community_dm'"+clause);
+    }
+
+    public int unreadMessages(long userId) {
+        return jdbc.queryForObject("select count(*) from notification where user_id=? and type='community' and related_type='community_dm' and is_read=false and deleted_at is null"
+                +USER_NOTIFICATION_VISIBILITY,Integer.class,userId);
+    }
+
+    public int unreadInteractions(long userId) {
+        return jdbc.queryForObject("select count(*) from notification where user_id=? and type='community' and related_type<>'community_dm' and is_read=false and deleted_at is null"
+                +USER_NOTIFICATION_VISIBILITY,Integer.class,userId);
+    }
+
+    public void readInteractions(long userId) {
+        jdbc.update("update notification set is_read=true,read_at=utc_timestamp() where user_id=? and type='community' and related_type<>'community_dm' and deleted_at is null and is_read=false"
+                +USER_NOTIFICATION_VISIBILITY,userId);
+    }
+
+    private Map<String,Object> list(long userId,int page,int size,Boolean isRead,String sort,String filter) {
+        String where = " from notification where user_id=:userId and deleted_at is null" + USER_NOTIFICATION_VISIBILITY + filter;
         MapSqlParameterSource p = new MapSqlParameterSource("userId", userId);
         if (isRead != null) {
             where += " and is_read=:isRead";
@@ -73,11 +105,47 @@ public class NotificationService {
     private static final String USER_NOTIFICATION_VISIBILITY =
             " and not (type='ticket' and (not exists (select 1 from ticket_setting ts where ts.id=1 and ts.enabled = true)"
             + " or exists (select 1 from ticket tk where tk.id = notification.related_id and tk.hidden_at is not null)))"
-            + " and (type<>'community' or (exists(select 1 from community_setting cs where cs.id=1 and cs.enabled=true)"
-            + " and exists(select 1 from community_post cp join `user` au on au.id=cp.author_id"
-            + " where cp.id=notification.related_id and cp.state='published' and au.status='active' and au.deleted_at is null"
-            + " and not exists(select 1 from community_block b where (b.user_id=notification.user_id and b.blocked_id=cp.author_id)"
-            + " or (b.user_id=cp.author_id and b.blocked_id=notification.user_id)))))"
+            + """
+             and (type<>'community' or (
+               exists(select 1 from community_setting cs where cs.id=1 and cs.enabled=true)
+               and (community_actor_id is null or exists(
+                 select 1 from `user` cu where cu.id=notification.community_actor_id
+                   and cu.status='active' and cu.deleted_at is null
+                   and not exists(select 1 from community_block b
+                     where (b.user_id=notification.user_id and b.blocked_id=cu.id)
+                        or (b.user_id=cu.id and b.blocked_id=notification.user_id))))
+               and ((related_type='community_follow' and exists(
+                 select 1 from community_follow f where f.follower_id=notification.community_actor_id
+                   and f.author_id=notification.user_id))
+                 or (related_type in ('recruit_request','recruit_result')
+                   and not exists(select 1 from team_setting ts where ts.id=1 and ts.enabled=false)
+                   and exists(select 1 from community_application ca
+                     join community_recruitment cr on cr.id=ca.recruitment_id
+                     join team ct on ct.id=cr.team_id and ct.status='active' and ct.deleted_at is null
+                     where ca.id=notification.related_id and (
+                        (notification.related_type='recruit_result' and ca.applicant_id=notification.user_id)
+                        or (notification.related_type='recruit_request' and ca.state='pending'
+                          and exists(select 1 from team_member cm where cm.team_id=ct.id and cm.status='active'
+                             and cm.user_id=notification.user_id and cm.role in ('owner','admin'))
+                          and not exists(select 1 from community_block cb join team_member mg on mg.team_id=ct.id
+                             and mg.status='active' and mg.role in ('owner','admin')
+                             where (mg.user_id=cb.user_id and ca.applicant_id=cb.blocked_id)
+                                or (mg.user_id=cb.blocked_id and ca.applicant_id=cb.user_id)))
+                     )))
+                 or (related_type='community_dm' and community_actor_id is not null)
+                 or (related_type not in ('community_follow','recruit_request','recruit_result','community_dm') and exists(
+                   select 1 from community_post cp join `user` au on au.id=cp.author_id
+                   where cp.id=notification.related_id and cp.state='published' and au.status='active' and au.deleted_at is null
+                   and not exists(select 1 from community_block b where (b.user_id=notification.user_id and b.blocked_id=cp.author_id)
+                     or (b.user_id=cp.author_id and b.blocked_id=notification.user_id)))
+                   and (related_type<>'community_like' or exists(
+                     select 1 from community_reaction r where r.post_id=notification.related_id
+                       and r.user_id=notification.community_actor_id and r.kind='like'))
+                   and (community_comment_id is null or exists(
+                     select 1 from community_comment cc where cc.id=notification.community_comment_id and cc.hidden=false))
+                 ))
+             ))
+            """
             // 团队模块关闭时，团队任务相关通知一并隐藏，避免点进去是 503 的死链。
             + " and not (related_type='team_task'"
             + " and not exists (select 1 from team_setting ts where ts.id=1 and ts.enabled = true))";
@@ -149,6 +217,28 @@ public class NotificationService {
         jdbc.update("insert into notification (user_id,type,title,content,related_type,related_id,reminder_id,local_date,target_route,data_revision,is_read) values (?,?,?,?,?,?,?,?,?,?,false)",
                 userId, type, title, content, relatedType, relatedId, reminderId, localDate, targetRoute, dataRevision == 0L ? null : dataRevision);
         return true;
+    }
+
+    // A like or follow owns one inbox row, even after retries or toggling the action.
+    public void interaction(long recipient,long actor,String kind,long target,Long comment) {
+        if(recipient==actor)return;
+        boolean follow=kind.equals("community_follow");
+        String action=switch(kind) {
+            case "community_follow" -> " 关注了你";
+            case "community_like" -> " 赞了你的动态";
+            case "community_post" -> " 评论了你的动态";
+            case "community_reply" -> " 回复了你的评论";
+            default -> throw new IllegalArgumentException(kind);
+        };
+        String name=jdbc.queryForObject("select nickname from `user` where id=?",String.class,actor);
+        String content=follow?"查看对方的社区主页":jdbc.queryForObject("select title from community_post where id=?",String.class,target);
+        String key=comment==null?kind+":"+recipient+":"+actor+":"+target:null;
+        jdbc.update("""
+            insert into notification(user_id,type,title,content,related_type,related_id,target_route,is_read,
+                community_actor_id,community_comment_id,community_event_key)
+            values (?,'community',?,?,?,?,?,false,?,?,?) on duplicate key update community_event_key=?
+            """,recipient,name+action,content,kind,target,(follow?"/community?profile=":"/community?post=")+target,
+            actor,comment,key,key);
     }
 
     public boolean hasNotificationForDate(long userId, String type, LocalDate localDate) {

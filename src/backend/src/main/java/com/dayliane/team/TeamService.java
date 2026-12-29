@@ -81,17 +81,33 @@ public class TeamService {
     public Map<String, Object> joinTeam(long userId, String inviteCode) {
         Long teamId;
         try {
-            teamId = jdbc.queryForObject("select id from team where invite_code=? and invite_code_expire_at > utc_timestamp() and deleted_at is null", Long.class, inviteCode.trim().toUpperCase());
+            teamId = jdbc.queryForObject("select id from team where invite_code=? and invite_code_expire_at > utc_timestamp() and deleted_at is null for update", Long.class, inviteCode.trim().toUpperCase());
         } catch (EmptyResultDataAccessException ex) {
             throw new BusinessException(404, "invite code not found");
         }
+        addMember(teamId,userId);
+        jdbc.update("""
+            update community_application set state='invited',reviewed_at=utc_timestamp()
+            where applicant_id=? and state='pending' and recruitment_id in
+                (select id from community_recruitment where team_id=? and accepting=true)
+            """,userId,teamId);
+        return teamView(teamId, userId);
+    }
+
+    // Callers validate the invite or the manager's decision and lock the team first.
+    private void addMember(long teamId,long userId) {
         if (permissionService.isActiveMember(teamId, userId)) throw new BusinessException(409, "already joined team");
         if (count("select count(*) from team_member where team_id=? and user_id=?", teamId, userId) > 0) {
             jdbc.update("update team_member set status='active', role='member', joined_at=utc_timestamp(), removed_at=null, removed_by=null where team_id=? and user_id=?", teamId, userId);
         } else {
             jdbc.update("insert into team_member (team_id,user_id,role,status,joined_at) values (?,?, 'member','active',utc_timestamp())", teamId, userId);
         }
-        return teamView(teamId, userId);
+    }
+
+    @Transactional
+    public void admitApplicant(long teamId,long userId,long manager) {
+        permissionService.requireTeamManager(teamId,manager);
+        addMember(teamId,userId);
     }
 
     public List<Map<String, Object>> activeMembers(long teamId) {
@@ -160,6 +176,7 @@ public class TeamService {
     private Map<String, Object> teamView(long teamId, long userId) {
         Map<String, Object> team = requireTeam(teamId);
         team.put("role", permissionService.role(teamId, userId));
+        team.put("myRole",team.get("role"));
         team.put("memberCount", count("select count(*) from team_member where team_id=? and status='active'", teamId));
         team.put("activeTaskCount", count("select count(*) from team_task where team_id=? and status in ('active','unassigned') and deleted_at is null", teamId));
         return team;

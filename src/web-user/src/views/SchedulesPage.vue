@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useCommunityStore } from '../stores/community'
 import RecoveryControl from '../components/RecoveryControl.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -16,6 +17,7 @@ import { formatTime, getDisplayTimezone, primaryTime, timeTypeLabel, statusLabel
 import type { FatiguePreview, Schedule, ScheduleForm, ScheduleViewMode } from '../types'
 
 const router = useRouter()
+const community = useCommunityStore()
 const route = useRoute()
 const store = useAppStore()
 const files = ref<File[]>([])
@@ -585,6 +587,7 @@ const contextItems = computed(() => {
       <button class="primary" @click="store.openScheduleModal()">新建日程</button>
     </div>
     <div class="schedule-view-toolbar">
+      <button v-if="community.enabled" class="plain-button" @click="router.push('/community?shareSchedule=1')">分享日程到社区</button>
       <div class="segmented-control" aria-label="日程视图">
         <button v-for="option in viewOptions" :key="option.value" type="button" :class="{ active: store.viewMode === option.value }" :aria-pressed="store.viewMode === option.value" @click="applyView(option.value)">
           <component :is="option.icon" :size="15" />{{ option.label }}

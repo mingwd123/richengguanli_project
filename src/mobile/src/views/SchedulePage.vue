@@ -29,6 +29,11 @@ import {
 const router = useRouter()
 const cat = useCatStore()
 const auth = useAuthStore()
+const canShare=ref(false)
+onMounted(async()=>{
+  try {canShare.value=(await auth.authedRequest<{enabled:boolean}>('/community/settings')).enabled}
+  catch {canShare.value=false}
+})
 const toast = useToast()
 const actingId = ref<number | null>(null)
 
@@ -343,6 +348,7 @@ function countdownOf(item: Schedule) {
     <PullRefresh :refresh="refreshDay" :disabled="loading || monthLoading || !!editing || sheetOpen || actingId!==null"/>
     <header class="page-header">
       <div><h1>日程</h1><p class="page-subtitle">{{ date.slice(0,4) }} 年 {{ Number(date.slice(5,7)) }} 月</p></div>
+      <router-link v-if="canShare" to="/community?shareSchedule=1" class="share-link">分享日程</router-link>
       <button class="add" @click="openEditor()">＋ 新建</button>
     </header>
     <section class="calendar card">
@@ -451,4 +457,5 @@ time:after {content:"";position:absolute;top:16px;left:48px;width:10px;height:10
 .now:after {content:"";height:1px;flex:1;background:currentColor}
 dialog {position:fixed;inset:auto 0 0;padding:0;border:0;width:min(100%,650px);max-width:none;margin:0 auto;max-height:94dvh;border-radius:26px 26px 0 0;color:var(--text);background:var(--surface);overscroll-behavior:contain}
 dialog::backdrop {background:#092b2b70}
+.share-link {margin-left:auto;margin-right:10px;color:var(--brand-strong);font-size:14px;font-weight:600;text-decoration:none}
 </style>

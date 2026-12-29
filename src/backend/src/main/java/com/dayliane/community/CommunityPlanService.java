@@ -7,6 +7,8 @@ import com.dayliane.schedule.ScheduleService;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.*;
@@ -16,18 +18,59 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 
 @Service
 public class CommunityPlanService {
+    // Only the owner sees the private label. It never enters the public Item DTO.
+    public record Candidate(String privateLabel,int day,String time,int minutes,int level) {}
+    public List<Candidate> candidates(long user,LocalDate start,LocalDate end) {
+        community.requireEnabled();
+        if (end.isBefore(start) || end.isAfter(start.plusDays(6)))
+            throw new BusinessException(400,"请选择连续 1 至 7 天");
+        ZoneId zone=schedules.userZone(user);
+        return jdbc.query("""
+            select title,coalesce(start_time,deadline_time) at_time,end_time,expected_minutes,fatigue_level
+            from schedule where user_id=? and deleted_at is null and status<>'cancelled'
+              and source_team_task_id is null and recovery_type is null
+              and coalesce(start_time,deadline_time)>=? and coalesce(start_time,deadline_time)<?
+            order by at_time,id
+            """,(r,i)->{
+                ZonedDateTime at=r.getTimestamp("at_time").toInstant().atZone(zone);
+                int minutes=r.getInt("expected_minutes");
+                if(minutes<1 && r.getTimestamp("end_time")!=null)
+                    minutes=(int)Duration.between(at.toInstant(),r.getTimestamp("end_time").toInstant()).toMinutes();
+                int left=1439-at.toLocalTime().toSecondOfDay()/60;
+                return new Candidate(r.getString("title"),(int)java.time.temporal.ChronoUnit.DAYS.between(start,at.toLocalDate())+1,
+                    at.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")),
+                    Math.min(Math.max(1,left),minutes>0?minutes:30),r.getInt("fatigue_level"));
+            },user,java.sql.Timestamp.from(start.atStartOfDay(zone).toInstant()),
+                java.sql.Timestamp.from(end.plusDays(1).atStartOfDay(zone).toInstant()));
+    }
+
     public record Selection(Integer index, String time, int level) {}
     public record Request(LocalDate start, List<Selection> selected, String acceptedConflicts) {
         public Request(LocalDate start, List<Selection> selected) { this(start, selected, null); }
     }
     private record Prepared(List<Map<String, Object>> rows, Map<LocalDate, List<Integer>> levels, ZoneId zone) {}
+    private final CommunityChallenges challenges;
     private final CommunityService community;
     private final ScheduleService schedules;
     private final FatigueService fatigue;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    // Immutable negative IDs keep examples separate from user posts in import history.
+    public record Example(long id,String title,String category,String content,List<Item> items) {}
+    private final Map<Long,Example> examples=new LinkedHashMap<>();
 
-    public CommunityPlanService(CommunityService community, ScheduleService schedules, FatigueService fatigue, JdbcTemplate jdbc, ObjectMapper json) {
+    public CommunityPlanService(CommunityChallenges challenges, CommunityService community, ScheduleService schedules, FatigueService fatigue, JdbcTemplate jdbc, ObjectMapper json,
+                                @Value("${app.community-examples:false}") boolean includeExamples) throws java.io.IOException {
+        if(includeExamples) {
+            try(var stream=new ClassPathResource("community-examples.json").getInputStream()) {
+                for(var example:json.readValue(stream,Example[].class)) {
+                    if(CommunityChallenges.isPlan(example.id)||example.id>=0 || examples.putIfAbsent(example.id,example)!=null || example.items.isEmpty() || example.items.size()>28)
+                        throw new IllegalStateException("示例计划编号或条目不正确");
+                    example.items.forEach(CommunityService::check);
+                }
+            }
+        }
+        this.challenges = challenges;
         this.json = json;
         this.community = community;
         this.schedules = schedules;
@@ -35,8 +78,20 @@ public class CommunityPlanService {
         this.jdbc = jdbc;
     }
 
+    public List<Example> examples() {
+        community.requireEnabled();
+        return List.copyOf(examples.values());
+    }
+
     private Prepared prepare(long user, long post, Request request, boolean lock) {
-        List<Item> items = community.visibleItems(user, post, lock);
+        List<Item> items;
+        if(CommunityChallenges.isPlan(post)) items=challenges.plan(user,post,lock);
+        else if(post<0) {
+            community.requireEnabled();
+            Example example=examples.get(post);
+            if(example==null) throw new BusinessException(404,"该示例计划不可用");
+            items=example.items;
+        } else items=community.visibleItems(user,post,lock);
         if (request.start == null || request.start.getYear() < 1971 || request.start.getYear() > 9998
                 || request.selected == null || request.selected.isEmpty() || request.selected.size() > items.size())
             throw new BusinessException(400, "请选择有效日期和计划条目");
@@ -60,6 +115,7 @@ public class CommunityPlanService {
                     "startTime", local.atZone(zone).toInstant().toString(), "endTime", end.atZone(zone).toInstant().toString(),
                     "expectedMinutes", item.minutes(), "fatigueLevel", item.level()));
         }
+        if(CommunityChallenges.isPlan(post)) challenges.verifyDays(user,post,zone,levels.keySet());
         return new Prepared(rows, levels, zone);
     }
 
@@ -130,7 +186,9 @@ public class CommunityPlanService {
         }
         var ids = new ArrayList<Long>();
         for (var row : plan.rows) {
-            ids.add(((Number) schedules.createSchedule(user, row).get("id")).longValue());
+            long schedule=((Number) schedules.createSchedule(user, row).get("id")).longValue();
+            ids.add(schedule);
+            if(CommunityChallenges.isPlan(post)) challenges.link(user,post,schedule);
         }
         jdbc.update("update community_import set schedule_ids=?, originals=? where user_id=? and post_id=? and start_date=?",
                 community.encode(ids), snapshot(user, ids), user, post, request.start);
@@ -159,14 +217,16 @@ public class CommunityPlanService {
         return community.encode(rows);
     }
 
-    public record Batch(long post, String date, int count, boolean canUndo) {}
+    public record Batch(long post, String date, int count, boolean canUndo, String exampleTitle) {}
 
     public List<Batch> history(long user) {
         community.requireEnabled();
         return jdbc.query("""
                 select post_id,start_date,schedule_ids,originals is not null reversible from community_import
                 where user_id=? order by created_at desc, post_id desc, start_date desc limit 30
-                """, (rs, i) -> new Batch(rs.getLong(1), rs.getDate(2).toString(), ids(rs.getString(3)).size(), rs.getBoolean(4)), user);
+                """, (rs, i) -> new Batch(rs.getLong(1), rs.getDate(2).toString(), ids(rs.getString(3)).size(), rs.getBoolean(4),
+                    CommunityChallenges.isPlan(rs.getLong(1))?challenges.planTitle(rs.getLong(1)):
+                    examples.containsKey(rs.getLong(1))?examples.get(rs.getLong(1)).title:null), user);
     }
 
     private List<Long> ids(String value) {
@@ -184,7 +244,11 @@ public class CommunityPlanService {
         var row = rows.get(0);
         var ids = ids((String) row.get("schedule_ids"));
         if (row.get("originals") == null || !snapshot(user, ids).equals(row.get("originals"))) throw changed();
-        for (long id : ids) schedules.deleteSchedule(id, user);
+        for (long id : ids) {
+            schedules.deleteSchedule(id, user);
+            if(CommunityChallenges.isPlan(post))
+                jdbc.update("delete from community_challenge_schedule where schedule_id=? and user_id=?",id,user);
+        }
         jdbc.update("delete from community_import where user_id=? and post_id=? and start_date=?", user, post, start);
         return ids.size();
     }

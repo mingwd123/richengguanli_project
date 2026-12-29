@@ -90,7 +90,7 @@ onMounted(load)
       <h2>{{ n.title }}</h2>
       <p>{{ n.content }}</p>
       <footer v-if="!n.isRead || noticeTarget(n)">
-        <router-link v-if="noticeTarget(n)" :to="noticeTarget(n)" @click="read(n)">{{ n.type === 'community' ? '查看讨论' : '查看详情' }} ›</router-link>
+        <router-link v-if="noticeTarget(n)" :to="noticeTarget(n)" @click="read(n)">{{ n.relatedType === 'community_dm' ? '查看私信' : n.relatedType?.startsWith('recruit_') ? '查看招募' : n.relatedType === 'community_follow' ? '查看主页' : n.type === 'community' ? '查看讨论' : '查看详情' }} ›</router-link>
         <button v-if="!n.isRead" class="read-all" :disabled="marking" @click="read(n)">标为已读</button>
       </footer>
     </article>

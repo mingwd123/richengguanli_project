@@ -39,6 +39,28 @@ final class CommunityImage {
         }
     }
 
+    static byte[] sheet(java.util.List<byte[]> photos) {
+        int cols = photos.size() <= 4 ? 2 : 3;
+        int size = 600;
+        var output = new BufferedImage(cols * size, ((photos.size()+cols-1)/cols)*size, BufferedImage.TYPE_INT_RGB);
+        var g = output.createGraphics();
+        try {
+            g.setColor(java.awt.Color.WHITE);
+            g.fillRect(0,0,output.getWidth(),output.getHeight());
+            for (int i=0; i<photos.size(); i++) {
+                var photo = ImageIO.read(new ByteArrayInputStream(photos.get(i)));
+                double scale = (size-8d)/Math.max(photo.getWidth(),photo.getHeight());
+                int w=Math.max(1,(int)(photo.getWidth()*scale)), h=Math.max(1,(int)(photo.getHeight()*scale));
+                g.drawImage(photo,i%cols*size+(size-w)/2,i/cols*size+(size-h)/2,w,h,null);
+            }
+            var bytes = new ByteArrayOutputStream();
+            ImageIO.write(output,"jpeg",bytes);
+            return bytes.toByteArray();
+        } catch (IOException e) {
+            throw invalid();
+        } finally { g.dispose(); }
+    }
+
     private static BusinessException invalid() {
         return new BusinessException(400, "请使用有效的 JPG 或 PNG 图片，最大 3 MB、1200 万像素，单边不超过 8192 像素");
     }

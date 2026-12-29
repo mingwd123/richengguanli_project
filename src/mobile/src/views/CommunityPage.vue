@@ -14,7 +14,7 @@ const error = ref('')
 async function load() {
   loading.value = true
   error.value = ''
-  try { await Promise.all([client.loadAll(), community.refresh()]) }
+  try { await Promise.all([client.loadProfile?.(), community.refresh()]) }
   catch (e) { error.value = e instanceof Error ? e.message : '无法加载个人资料' }
   finally { loading.value = false }
 }
@@ -70,10 +70,6 @@ onMounted(load)
 .mobile-community .community-grid {display:flex;flex-direction:column;gap:12px}
 .mobile-community :is(.community-side,.community-stream) {width:100%}
 .mobile-community .community-side {border-radius:20px}
-.mobile-community .community-intro {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;padding:12px;background:linear-gradient(110deg,#175f56,#298676)}
-.mobile-community .community-brand {color:white;font-size:15px}
-.mobile-community .community-intro p {display:none}
-.mobile-community .community-intro button.primary {background:#f2fff9;color:#175f56;border-radius:14px;font-size:14px;font-weight:600}
 .mobile-community .community-side nav {display:flex;overflow-x:auto;padding:4px 8px;gap:4px}
 .mobile-community .community .community-side nav button {flex:none;display:grid;justify-items:center;align-content:center;gap:5px;font-size:12px;min-height:56px;min-width:54px;padding:4px}
 .mobile-community .community-side nav svg {color:var(--primary)}
@@ -82,8 +78,10 @@ onMounted(load)
 .mobile-community .community-tabs {flex:1;gap:4px}
 .mobile-community .community .community-tabs button {flex:1;font-size:14px;white-space:nowrap}
 .mobile-community .community-tabs strong {flex-basis:100%;font-size:13px;margin:6px}
-.mobile-community .community .filters {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:5px}
+.mobile-community .community .filters {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}
 .mobile-community .community .filters :is(input,button,select) {font-size:13px;padding:5px;width:100%;background:var(--surface-muted)}
+.mobile-community .community .filters .primary {background:var(--brand-strong);width:auto;padding-inline:14px}
+.mobile-community .community .filters .row button {width:auto;overflow-wrap:anywhere}
 .mobile-community .filters button svg {display:none}
 .mobile-community .community .filters select {max-width:94px}
 .mobile-community .community .meta {gap:6px;font-size:12px}
@@ -121,4 +119,20 @@ onMounted(load)
 .mobile-community article>.meta .tag {grid-column:3;grid-row:1}
 .mobile-community article>.meta .featured {grid-row:2;grid-column:3}
 .mobile-community .community .actions {grid-template-columns:1fr 1fr 1.55fr}
+.mobile-community .square-banner {width:100%;box-sizing:border-box}
+.mobile-community .community .community-tabs button {flex:none;font-size:13px;min-height:34px;padding:5px}
+.mobile-community .community .topic-board .topic-list button {border:0;background:var(--primary-soft);color:var(--primary);font-size:13px;padding:4px 8px;min-height:32px;flex:none}
+.mobile-community .community .meta .follow {font-size:12px;padding:3px 6px;min-height:28px}
+.mobile-community .community article>.row.meta {display:flex;gap:6px;align-items:center}
+.mobile-community .community article>.meta .tag {font-size:11px;line-height:1.6}
+.mobile-community .community article>.meta .aside {font-size:12px;min-height:30px;padding:0}
+.mobile-community .community .community-card .post-image.zoom {background:#051813de}
+.mobile-community .community .photo-actions button {padding:4px;flex:1}
+.mobile-community .community .kinds button {font-size:13px;padding:5px 9px;min-height:36px}
+.mobile-community .community .kinds button[aria-pressed=true] {color:var(--primary);background:var(--primary-soft);border-color:currentColor}
+.mobile-community .community .filters .row {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.mobile-community .community .filters .row select {width:100%;max-width:none;min-height:36px}
+.mobile-community .community .filters .row button {grid-column:1/-1}
+.mobile-community .community .square-banner .row button {font-size:14px;min-height:38px}
+.mobile-community .community .community-side nav button {min-height:48px}
 </style>

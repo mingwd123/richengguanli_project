@@ -302,6 +302,480 @@ class CommunityTests {
         assertThat(community.detail(author, post).comments()).isOne();
     }
 
+    @Autowired CommunitySocial social;
+
+    @Test
+    void communityInboxSharesReadStateAndHidesReversedActions() {
+        notifications.createNotification(author,"system","系统","保留","system",1L,null);
+        community.react(reader,post,"like",true);
+        community.react(reader,post,"like",true);
+        community.react(reader,post,"save",true);
+        social.follow(reader,author,true);
+        social.follow(reader,author,true);
+        assertThat(notifications.unreadInteractions(author)).isEqualTo(2);
+        assertThat(notifications.interactions(author,1,"likes").get("total")).isEqualTo(1);
+        assertThat(notifications.interactions(author,1,"follows").get("list").toString())
+            .contains("/community?profile="+social.profile(reader,reader).id(),"Reader");
+        community.react(reader,post,"like",false);
+        assertThat(notifications.unreadInteractions(author)).isOne();
+        social.follow(reader,author,false);
+        assertThat(notifications.unreadInteractions(author)).isZero();
+        community.react(reader,post,"like",true);
+        notifications.readInteractions(author);
+        assertThat(notifications.unreadInteractions(author)).isZero();
+        assertThat(notifications.unreadCount(author)).isOne();
+        assertThat(notifications.interactions(author,1,"all").get("total")).isEqualTo(1);
+        assertThat(notifications.interactions(author,1,"unread").get("total")).isEqualTo(0);
+        community.react(author,post,"like",true);
+        assertThat(notifications.unreadInteractions(author)).isZero();
+    }
+
+    @Test
+    void removedCommentsAndBlockedActorsDoNotLeaveUnreadMessages() {
+        community.comment(reader,post,"第一条");
+        long id=community.comments(author,post,1).items().get(0).id();
+        community.comment(reader,post,"第二条");
+        assertThat(notifications.interactions(author,1,"comments").get("total")).isEqualTo(2);
+        community.removeComment(reader,post,id);
+        assertThat(notifications.unreadInteractions(author)).isOne();
+        community.react(reader,post,"like",true);
+        social.follow(reader,author,true);
+        safety.block(author,post,community.comments(author,post,1).items().get(0).id());
+        assertThat(notifications.unreadCount(author)).isZero();
+    }
+
+    @Test
+    void profileOnlySharesAggregateAchievementsOnOptIn() {
+        community.react(reader,post,"save",true);
+        community.react(reader,post,"like",true);
+        challenges.change(author,7,"join");
+        challenges.check(author,7,new CommunityChallenges.Check(challenges.board(author).today(),"私人感想",false),false);
+        var own=social.profile(author,author);
+        assertThat(own.milestones()).hasSize(1);
+        assertThat(own.likes()).isOne();
+        assertThat(own.saves()).isOne();
+        assertThat(social.profile(reader,author).milestones()).isEmpty();
+        social.bio(author,"一起进步",true);
+        var shared=social.profile(reader,author);
+        assertThat(shared.milestones().get(0).days()).isOne();
+        assertThat(shared.toString()).contains("行动第一步").doesNotContain("私人感想");
+        social.bio(author,"重新隐藏",false);
+        assertThat(social.profile(reader,author).milestones()).isEmpty();
+        community.withdraw(author,post);
+        assertThat(social.profile(author,author).likes()).isZero();
+        assertThat(social.profile(author,author).saves()).isZero();
+    }
+
+    @Test
+    void followTopicsAndRecommendationsRespectBlocks() {
+        social.bio(author,"每天进步一点");
+        social.follow(reader,author,true);
+        social.follow(reader,author,true);
+        assertThat(social.profile(reader,author).followers()).isOne();
+        assertThat(social.people(reader,false)).hasSize(1);
+        assertThat(social.people(author,true)).hasSize(1);
+        assertThatThrownBy(()->social.follow(reader,reader,true)).isInstanceOf(BusinessException.class);
+        community.edit(author,post,new CommunityService.Edit("复习","阅读","学习备考",1,null,"计划",List.of("每天进步","阅读"),null));
+        community.react(reader,post,"like",true);
+        for(String view:List.of("following","recommended","hot")) {
+            var item=community.discover(reader,view,"","",1,"阅读","计划",social.profile(reader,author).id()).items().get(0);
+            assertThat(item.following()).isTrue();
+            assertThat(item.topics()).contains("阅读");
+        }
+        assertThat(community.feed(reader,"latest","","#每天进步",1).items()).hasSize(1);
+        assertThat(social.topics(reader)).hasSize(2);
+        social.follow(reader,author,false);
+        assertThat(community.feed(reader,"following","","",1).items()).isEmpty();
+        social.follow(reader,author,true);
+        safety.block(reader,post,null);
+        assertThat(social.topics(reader)).isEmpty();
+        assertThat(social.people(reader,false)).isEmpty();
+        assertThatThrownBy(()->social.profile(reader,author)).isInstanceOf(BusinessException.class);
+        assertThat(community.feed(reader,"recommended","","",1).items()).isEmpty();
+    }
+
+    @Test
+    void galleryRequiresApprovalAndIsReplacedAsAUnit() {
+        long id=community.publish(author,new Draft("今日","照片","其他",List.of(),null,"打卡",List.of("早起"),List.of(png,png)));
+        assertThat(community.detail(reader,id).imageCount()).isZero();
+        assertThat(community.detail(author,id).imageCount()).isEqualTo(2);
+        assertThatThrownBy(()->community.photo(reader,id,1)).isInstanceOf(BusinessException.class);
+        safety.reviewImage(id,1,true,null);
+        assertThat(community.detail(reader,id).imageCount()).isEqualTo(2);
+        assertThat(community.photo(reader,id,1)).isNotEmpty();
+        assertThatThrownBy(()->community.photo(reader,id,2)).isInstanceOf(BusinessException.class);
+        community.edit(author,id,new CommunityService.Edit("今日","删除","其他",2,null,null,List.of(),List.of()));
+        assertThatThrownBy(()->community.photo(reader,id,0)).isInstanceOf(BusinessException.class);
+        assertThat(social.topics(reader)).isEmpty();
+    }
+
+    @Test
+    void schedulePickerOnlyReturnsOwnersIndependentItems() {
+        var start=Timestamp.from(day.atTime(2,15).toInstant(java.time.ZoneOffset.UTC));
+        for(long owner:List.of(reader,author)) jdbc.update("insert into schedule(user_id,title,time_type,start_time) values(?,?,?,?)",
+            owner,"私密"+owner,"point_event",start);
+        var rows=plans.candidates(reader,day.minusDays(1),day);
+        assertThat(rows).containsExactly(new CommunityPlanService.Candidate("私密"+reader,2,"10:15",30,3));
+        assertThatThrownBy(()->plans.candidates(reader,day,day.plusDays(7))).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void answersAndPinsBelongToPostOwner() {
+        long question=community.publish(author,new Draft("如何复习","请教","其他",List.of(),null,"问答",null,null));
+        community.comment(reader,question,"分组复习");
+        long answer=community.comments(author,question,1).items().get(0).id();
+        assertThatThrownBy(()->community.answer(reader,question,answer)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->community.answer(author,post,answer)).isInstanceOf(BusinessException.class);
+        community.answer(author,question,answer);
+        community.comment(author,question,"谢谢");
+        assertThat(community.comments(reader,question,1).items().get(0).id()).isEqualTo(answer);
+        assertThat(community.detail(reader,question).acceptedComment()).isEqualTo(answer);
+        assertThatThrownBy(()->community.pin(reader,post,true)).isInstanceOf(BusinessException.class);
+        community.pin(author,post,true);
+        assertThat(community.authorPosts(reader,question,1).items().get(0).id()).isEqualTo(post);
+        community.pin(author,question,true);
+        assertThat(community.detail(reader,post).pinned()).isFalse();
+        community.removeComment(reader,question,answer);
+        assertThat(community.detail(reader,question).acceptedComment()).isNull();
+    }
+
+    @Test
+    void samplePlansImportAndUndoWithoutCreatingPosts() {
+        var samples=plans.examples();
+        assertThat(samples).hasSize(20);
+        assertThat(samples.stream().mapToInt(s->s.items().size()).sum()).isEqualTo(63);
+        long id=samples.get(0).id();
+        assertThat(plans.preview(reader,id,request)).containsKey("scores");
+        assertThat(plans.apply(reader,id,request)).hasSize(2);
+        assertThat(plans.history(reader).get(0).exampleTitle()).isEqualTo(samples.get(0).title());
+        assertThatThrownBy(()->plans.apply(reader,id,request)).isInstanceOf(BusinessException.class);
+        assertThat(plans.undo(reader,id,day)).isEqualTo(2);
+        assertThat(community.feed(reader,"latest","","",1).items()).hasSize(1);
+        assertThatThrownBy(()->plans.preview(reader,-999,request)).isInstanceOf(BusinessException.class);
+        jdbc.update("update community_setting set enabled=false");
+        assertThatThrownBy(()->plans.examples()).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->plans.apply(reader,id,request)).isInstanceOf(BusinessException.class);
+    }
+
+    @Autowired CommunityChallenges challenges;
+    @Autowired com.dayliane.schedule.ScheduleService schedules;
+
+    @Test
+    void checkinsArePrivateElasticAndIdempotent() {
+        var board=challenges.board(reader);
+        var today=board.today();
+        var log=new CommunityChallenges.Check(today,"自己的笔记",false);
+        assertThatThrownBy(()->challenges.check(reader,1,log,false)).isInstanceOf(BusinessException.class);
+        challenges.change(reader,1,"join");
+        challenges.change(reader,1,"join");
+        assertThat(jdbc.queryForObject("select count(*) from schedule where user_id=?",Integer.class,reader)).isZero();
+        challenges.check(reader,1,log,false);
+        challenges.check(reader,1,log,false);
+        assertThat(challenges.board(reader).challenges().get(0).entries()).hasSize(1);
+        var other=challenges.board(author).challenges().get(0);
+        assertThat(other.participants()).isOne();
+        assertThat(other.entries()).isEmpty();
+        assertThat(community.feed(reader,"mine","","",1).items()).isEmpty();
+        challenges.change(reader,1,"pause");
+        assertThatThrownBy(()->challenges.check(reader,1,log,true)).isInstanceOf(BusinessException.class);
+        challenges.change(reader,1,"resume");
+        challenges.check(reader,1,log,true);
+        challenges.change(reader,1,"leave");
+        assertThat(challenges.board(reader).challenges().get(0).participants()).isZero();
+        jdbc.update("update community_setting set enabled=false");
+        assertThatThrownBy(()->challenges.change(reader,1,"join")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->challenges.board(reader)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void checkinDatesAndGoalRespectLocalDay() {
+        var today=challenges.board(reader).today();
+        challenges.change(reader,3,"join");
+        var yesterday=new CommunityChallenges.Check(today.minusDays(1),"补记",false);
+        assertThatThrownBy(()->challenges.check(reader,3,yesterday,false)).isInstanceOf(BusinessException.class);
+        jdbc.update("update community_challenge_member set joined_on=? where user_id=?",today.minusDays(7),reader);
+        jdbc.update("insert into community_checkin(user_id,challenge_id,local_day,source) values(?,3,?,'manual')",reader,today.minusDays(6));
+        for(int offset:List.of(1,-2))
+            assertThatThrownBy(()->challenges.check(reader,3,new CommunityChallenges.Check(today.plusDays(offset),"",false),false))
+                .isInstanceOf(BusinessException.class);
+        challenges.check(reader,3,yesterday,false);
+        challenges.check(reader,3,new CommunityChallenges.Check(today,"",false),false);
+        assertThat(challenges.board(reader).challenges().get(2).entries()).hasSize(3);
+        assertThatThrownBy(()->challenges.change(reader,3,"pause")).isInstanceOf(BusinessException.class);
+        challenges.check(reader,3,yesterday,true);
+        assertThat(challenges.board(reader).challenges().get(2).entries()).hasSize(2);
+    }
+
+    @Test
+    void challengePlansNeedConsentAndCompletionAndSupportUndo() {
+        var today=challenges.board(reader).today();
+        var draft=new Request(today,List.of(new Selection(0,"15:30",2)));
+        long key=challenges.board(reader).challenges().get(0).planId();
+        assertThatThrownBy(()->plans.apply(reader,key,draft)).isInstanceOf(BusinessException.class);
+        challenges.change(reader,1,"join");
+        plans.preview(reader,key,draft);
+        plans.apply(reader,key,draft);
+        assertThat(plans.undo(reader,key,today)).isOne();
+        assertThat(challenges.board(reader).challenges().get(0).scheduled()).isEmpty();
+        long id=plans.apply(reader,key,draft).get(0);
+        assertThatThrownBy(()->plans.apply(reader,key,draft)).isInstanceOf(BusinessException.class);
+        var sync=new CommunityChallenges.Check(today,"",true);
+        assertThatThrownBy(()->challenges.check(reader,1,sync,false)).isInstanceOf(BusinessException.class);
+        schedules.setScheduleStatus(id,reader,"completed");
+        assertThat(challenges.board(reader).challenges().get(0).entries()).isEmpty();
+        challenges.check(reader,1,sync,false);
+        assertThat(challenges.board(reader).challenges().get(0).entries().get(0).source()).isEqualTo("schedule");
+        assertThatThrownBy(()->plans.undo(reader,key,today)).isInstanceOf(BusinessException.class);
+    }
+
+    @Autowired CommunityFolders folders;
+    @Autowired CommunityMessages messages;
+
+    @Test
+    void foldersArePrivateAndDeletingOnlyUncategorizesVisibleSaves() throws Exception {
+        community.react(reader,post,"save",true);
+        long id=folders.save(reader,null,"备考");
+        assertThat(folders.list(reader).get(0).count()).isOne();
+        assertThatThrownBy(()->folders.save(reader,null,"备考")).isInstanceOf(BusinessException.class);
+        community.react(author,post,"save",true);
+        assertThatThrownBy(()->folders.move(author,post,id)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->folders.remove(author,id)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->folders.save(author,id,"篡改")).isInstanceOf(BusinessException.class);
+        folders.move(reader,post,id);
+        folders.save(reader,id,"阅读");
+        assertThat(folders.list(reader).get(1)).isEqualTo(new CommunityFolders.Folder(id,"阅读",1));
+        assertThat(community.detail(author,post).folderId()).isNull();
+        assertThat(community.discover(reader,"saved","","",1,"","",null,0L).items()).isEmpty();
+        mvc.perform(get("/api/v1/community/posts?view=saved&folder="+id).header("Authorization","Bearer "+auth.issueAccessToken(reader)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].folderId").value(id));
+        folders.remove(reader,id);
+        assertThat(community.discover(reader,"saved","","",1,"","",null,0L).items()).hasSize(1);
+        community.react(reader,post,"save",false);
+        assertThatThrownBy(()->folders.move(reader,post,0)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void hiddenPostsAreNotCountedInFolders() {
+        community.react(reader,post,"save",true);
+        long id=folders.save(reader,null,"资料");
+        folders.move(reader,post,id);
+        community.withdraw(author,post);
+        assertThat(folders.list(reader).get(1).count()).isZero();
+        assertThat(community.feed(reader,"saved","","",1).items()).isEmpty();
+    }
+
+    @Test
+    void messageRecipientsCanReplyAndOnlyParticipantsCanRead() throws Exception {
+        long profile=social.profile(author,author).id();
+        String url="/api/v1/community/messages/"+profile;
+        mvc.perform(get(url)).andExpect(status().isUnauthorized());
+        mvc.perform(post(url).header("Authorization","Bearer "+auth.issueAccessToken(reader))
+            .contentType("application/json").content("{\"text\":\"第一条私信\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.mine").value(true));
+        var contact=messages.contacts(author).get(0);
+        assertThat(contact.name()).isEqualTo("Reader");
+        assertThat(contact.unread()).isTrue();
+        var first=messages.history(author,contact.profileId(),null,null).items().get(0);
+        assertThat(first.mine()).isFalse();
+        assertThat(first.text()).isEqualTo("第一条私信");
+        var second=messages.send(reader,profile,"第二条私信");
+        assertThat(notifications.unreadCount(author)).isOne();
+        assertThat(notifications.unreadInteractions(author)).isZero();
+        notifications.readInteractions(author);
+        assertThat(notifications.listNotifications(author,1,20,null).toString())
+            .contains("/community?dm="+contact.profileId()).doesNotContain("第一条私信","第二条私信");
+        messages.read(author,contact.profileId(),first.id());
+        assertThat(notifications.unreadMessages(author)).isOne();
+        messages.read(author,contact.profileId(),second.id());
+        assertThat(notifications.unreadMessages(author)).isZero();
+        messages.send(author,contact.profileId(),"可以一起复习");
+        assertThat(messages.contacts(reader).get(0).preview()).isEqualTo("可以一起复习");
+        assertThat(messages.history(reader,profile,null,first.id()).items()).hasSize(2);
+        assertThat(messages.history(reader,profile,second.id(),null).items()).hasSize(1);
+        long third=auth.register("15110999073","Abc12345","Other","Asia/Shanghai");
+        assertThat(messages.contacts(third)).isEmpty();
+        assertThat(messages.history(third,profile,null,null).items()).isEmpty();
+        assertThatThrownBy(()->messages.history(third,contact.profileId(),null,null)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->messages.send(reader,contact.profileId(),"自己")).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void earlierMessagesHaveNoOverlapAndStayInTheirOwnThread() {
+        long profile=social.profile(author,author).id();
+        messages.send(reader,profile,"最早");
+        for(int i=1;i<=45;i++) {
+            jdbc.update("insert into community_message(sender_id,recipient_id,content) values (?,?,?)",
+                i%2==0?author:reader,i%2==0?reader:author,"消息"+i);
+        }
+        var recent=messages.history(reader,profile,null,null);
+        assertThat(recent.more()).isTrue();
+        assertThat(recent.items()).hasSize(40);
+        assertThat(recent.items().get(0).text()).isEqualTo("消息6");
+        var previous=messages.history(reader,profile,recent.items().get(0).id(),null);
+        assertThat(previous.more()).isFalse();
+        assertThat(previous.items()).extracting(CommunityMessages.Message::text)
+            .containsExactly("最早","消息1","消息2","消息3","消息4","消息5");
+        assertThat(messages.contacts(reader)).hasSize(1);
+    }
+
+    @Test
+    void messageBlockingIsBilateralAndRespectsCommunitySwitch() {
+        long profile=social.profile(author,author).id();
+        assertThatThrownBy(()->messages.send(reader,profile,"  ")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->messages.send(reader,profile,"字".repeat(1001))).isInstanceOf(BusinessException.class);
+        messages.send(reader,profile,"你好");
+        long other=messages.contacts(author).get(0).profileId();
+        messages.block(author,other);
+        assertThat(messages.contacts(reader)).isEmpty();
+        assertThat(messages.contacts(author)).isEmpty();
+        assertThat(notifications.unreadCount(author)).isZero();
+        assertThatThrownBy(()->messages.send(reader,profile,"再次发送")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->messages.history(author,other,null,null)).isInstanceOf(BusinessException.class);
+        safety.unblock(author,reader);
+        assertThat(messages.contacts(author)).hasSize(1);
+        jdbc.update("update community_setting set enabled=false");
+        assertThatThrownBy(()->messages.contacts(author)).isInstanceOf(BusinessException.class);
+        assertThat(notifications.unreadMessages(author)).isZero();
+    }
+
+    @Autowired CommunityRecruitment recruitment;
+    @Autowired com.dayliane.team.TeamService teamService;
+
+    private long recruit(long team) {
+        recruitment.publish(author,new CommunityRecruitment.Draft(team,"一起做毕设","每周一次进度交流",1));
+        return recruitment.board(author,"manage",1,"毕设").items().get(0).id();
+    }
+
+    @Test
+    void recruitmentOnlyAdmitsAfterManagerApprovalAndClosesAtCapacity() throws Exception {
+        var team=teamService.createTeam(author,"设计小组");
+        long teamId=(long)team.get("id");
+        long id=recruit(teamId);
+        long another=auth.register("15110999073","Abc12345","Other","Asia/Shanghai");
+        var listing=recruitment.board(reader,"discover",1,"设计").items().get(0);
+        assertThat(listing.teamId()).isNull();
+        assertThat(listing.applications()).isEmpty();
+        var base="/api/v1/community/recruitments";
+        mvc.perform(get(base)).andExpect(status().isUnauthorized());
+        mvc.perform(get(base).header("Authorization","Bearer "+auth.issueAccessToken(reader)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].title").value("一起做毕设"))
+            .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(team.get("inviteCode").toString()))));
+        mvc.perform(post(base+"/"+id+"/applications").header("Authorization","Bearer "+auth.issueAccessToken(reader))
+            .contentType("application/json").content("{\"message\":\"擅长交互设计\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data").value(true));
+        recruitment.apply(another,id,"想参与开发");
+        assertThat(teamService.activeMembers(teamId)).hasSize(1);
+        assertThat(recruitment.board(another,"discover",1,"").toString()).doesNotContain("擅长交互设计");
+        assertThat(notifications.unreadInteractions(author)).isEqualTo(2);
+        var apps=recruitment.board(author,"manage",1,"").items().get(0).applications();
+        long requestId=apps.stream().filter(a->a.nickname().equals("Reader")).findFirst().orElseThrow().id();
+        mvc.perform(put(base+"/"+id+"/applications/"+requestId+"?decision=approve")
+            .header("Authorization","Bearer "+auth.issueAccessToken(author)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data").value(true));
+        assertThat(teamService.teamDetail(teamId,reader).get("role")).isEqualTo("member");
+        assertThat(recruitment.board(another,"mine",1,"").items().get(0).state()).isEqualTo("closed");
+        assertThat(recruitment.board(reader,"mine",1,"").items().get(0).teamId()).isEqualTo(teamId);
+        assertThat(recruitment.board(author,"discover",1,"").items()).isEmpty();
+        assertThat(notifications.unreadInteractions(author)).isZero();
+        assertThat(notifications.interactions(reader,1,"recruit").get("list").toString()).contains("申请已通过");
+        assertThatThrownBy(()->recruitment.review(author,id,requestId,"approve")).isInstanceOf(BusinessException.class);
+        assertThat(teamService.activeMembers(teamId)).hasSize(2);
+    }
+
+    @Test
+    void recruitmentRespectsRolesAndWithdrawalAndRejection() {
+        long team=(long)teamService.createTeam(author,"测试团队").get("id");
+        long id=recruit(team);
+        assertThatThrownBy(()->recruit(team)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->recruitment.apply(author,id,"本人")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->recruitment.close(reader,id)).isInstanceOf(BusinessException.class);
+        recruitment.apply(reader,id,"第一次");
+        assertThatThrownBy(()->recruitment.apply(reader,id,"重复")).isInstanceOf(BusinessException.class);
+        long application=recruitment.board(author,"manage",1,"").items().get(0).applications().get(0).id();
+        assertThatThrownBy(()->recruitment.review(reader,id,application,"approve")).isInstanceOf(BusinessException.class);
+        recruitment.withdraw(reader,id);
+        assertThat(notifications.unreadInteractions(author)).isZero();
+        assertThat(recruitment.board(author,"manage",1,"").items().get(0).applications()).isEmpty();
+        recruitment.apply(reader,id,"第二次");
+        assertThat(notifications.unreadInteractions(author)).isOne();
+        assertThatThrownBy(()->recruitment.review(author,id,application,"approve")).isInstanceOf(BusinessException.class);
+        long resubmitted=recruitment.board(author,"manage",1,"").items().get(0).applications().get(0).id();
+        recruitment.review(author,id,resubmitted,"reject");
+        assertThat(recruitment.board(reader,"mine",1,"").items().get(0).state()).isEqualTo("rejected");
+        assertThat(teamService.activeMembers(team)).hasSize(1);
+        recruitment.close(author,id);
+        assertThat(recruit(team)).isNotEqualTo(id);
+    }
+
+    @Test
+    void inviteWhilePendingDoesNotConsumeRecruitmentSlot() {
+        var team=teamService.createTeam(author,"测试团队");
+        long id=recruit((long)team.get("id"));
+        recruitment.apply(reader,id,"申请");
+        teamService.joinTeam(reader,team.get("inviteCode").toString());
+        var item=recruitment.board(reader,"mine",1,"").items().get(0);
+        assertThat(item.state()).isEqualTo("invited");
+        assertThat(item.admitted()).isZero();
+        assertThat(notifications.unreadInteractions(author)).isZero();
+        assertThatThrownBy(()->recruitment.close(reader,id)).isInstanceOf(BusinessException.class);
+        teamService.changeRole((long)team.get("id"),reader,author,"admin");
+        recruitment.close(reader,id);
+    }
+
+    @Test
+    void recruitmentsRespectTeamSwitchAndRejectLeakingTeamCode() throws Exception {
+        var team=teamService.createTeam(author,"设计团队");
+        long teamId=(long)team.get("id");
+        var draft=new CommunityRecruitment.Draft(teamId,"加入我们","邀请码 "+team.get("inviteCode"),2);
+        assertThatThrownBy(()->recruitment.publish(author,draft)).isInstanceOf(BusinessException.class);
+        mvc.perform(post("/api/v1/community/recruitments").header("Authorization","Bearer "+auth.issueAccessToken(author))
+            .contentType("application/json").content("""
+                {"teamId":%d,"title":"设计搭档","description":"一起完成毕业设计","capacity":2}
+                """.formatted(teamId))).andExpect(status().isOk()).andExpect(jsonPath("$.data").value(true));
+        var open=recruitment.board(reader,"discover",1,"设计搭档").items().get(0);
+        recruitment.apply(reader,open.id(),"我想参加");
+        jdbc.update("update team_setting set enabled=false where id=1");
+        assertThatThrownBy(()->recruitment.board(reader,"discover",1,"")).isInstanceOf(BusinessException.class);
+        assertThat(notifications.unreadInteractions(author)).isZero();
+        jdbc.update("update team_setting set enabled=true where id=1");
+        assertThat(notifications.interactions(author,1,"recruit").get("list").toString()).contains("/community?recruit=manage");
+        recruitment.close(author,open.id());
+        assertThat(notifications.interactions(reader,1,"recruit").get("list").toString()).contains("/community?recruit=mine");
+    }
+
+    @Test
+    void blockedUsersCannotApplyOrBeApproved() {
+        long id=recruit((long)teamService.createTeam(author,"测试团队").get("id"));
+        recruitment.apply(reader,id,"申请");
+        long application=recruitment.board(author,"manage",1,"").items().get(0).applications().get(0).id();
+        safety.block(reader,post,null);
+        assertThat(recruitment.board(reader,"discover",1,"").items()).isEmpty();
+        assertThat(notifications.unreadInteractions(author)).isZero();
+        assertThatThrownBy(()->recruitment.review(author,id,application,"approve")).isInstanceOf(BusinessException.class);
+        jdbc.update("update community_setting set enabled=false");
+        assertThatThrownBy(()->recruitment.board(reader,"mine",1,"")).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void oneDayChallengeIsUsableThroughAuthenticatedApi() throws Exception {
+        var base="/api/v1/community/challenges";
+        var token="Bearer "+auth.issueAccessToken(reader);
+        var today=challenges.board(reader).today();
+        mvc.perform(get(base)).andExpect(status().isUnauthorized());
+        mvc.perform(put(base+"/7/membership?action=join").header("Authorization",token))
+            .andExpect(status().isOk());
+        mvc.perform(put(base+"/7/checkins").header("Authorization",token).contentType("application/json")
+                .content(community.encode(Map.of("day",today.toString(),"note","迈出第一步"))))
+            .andExpect(status().isOk());
+        mvc.perform(get(base).header("Authorization",token)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.challenges[6].entries[0].day").value(today.toString()))
+            .andExpect(jsonPath("$.data.challenges[6].challenge.goal").value(1))
+            .andExpect(jsonPath("$.data.challenges[6].planId").value(-10007));
+        mvc.perform(delete(base+"/7/checkins?day="+today).header("Authorization",token))
+            .andExpect(status().isOk());
+        assertThat(challenges.board(reader).challenges().get(6).entries()).isEmpty();
+    }
+
     static final String png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
     @Test

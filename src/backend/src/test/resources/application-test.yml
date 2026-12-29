@@ -21,8 +21,15 @@ spring:
         - classpath:db/migration/V42__schedule_attachment.sql
         - classpath:db/migration/V46__execution.sql
         - classpath:db/migration/V47__dynamic_fatigue.sql
+        - classpath:db/migration/V48__community_social.sql
+        - classpath:db/migration/V49__community_answers_and_pins.sql
+        - classpath:db/migration/V50__community_challenges.sql
+        - classpath:db/migration/V51__community_interactions.sql
+        - classpath:db/migration/V52__community_recruitment.sql
+        - classpath:db/migration/V53__community_folders_and_messages.sql
 
 app:
+  community-examples: true
   http:
     trust-forwarded-headers: false
   jwt:

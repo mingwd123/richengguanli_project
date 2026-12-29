@@ -9,6 +9,7 @@ spring:
     baseline-version: 0
 
 app:
+  community-examples: true
   http:
     trust-forwarded-headers: ${TRUST_FORWARDED_HEADERS:false}
   jwt:

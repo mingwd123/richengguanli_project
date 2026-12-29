@@ -25,7 +25,8 @@ app.provide(communityClientKey, {
   get profile() { return profile.value },
   schedulesPath: '/schedule',
   request: auth.authedRequest,
-  async loadAll() {
+  loadUnreadCount: () => unread.refresh(),
+  async loadProfile() {
     profile.value = null
     const current = await auth.authedRequest<UserProfile>('/user/profile')
     profile.value = current

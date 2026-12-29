@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useCommunityClient } from '../stores/communityClient'
 
-interface Batch { post: number; date: string; count: number; canUndo: boolean }
+interface Batch { post: number; date: string; count: number; canUndo: boolean; exampleTitle?: string }
 interface Block { id: number; name: string }
 const props = defineProps<{ kind: 'blocks' | 'imports' }>()
 const app = useCommunityClient()
@@ -32,7 +32,7 @@ function undo(batch: Batch) {
     batches.value = batches.value.filter(b => b !== batch)
     feedback.value = '已撤销 ' + count + ' 项个人日程'
     confirm.value = undefined
-    void app.loadAll().catch(() => app.notify('请刷新个人日程'))
+    void app.loadAll?.().catch(() => app.notify('请刷新个人日程'))
   })
 }
 function unblock(user: Block) {
@@ -53,7 +53,8 @@ onMounted(load)
       <p class="hint">最近 30 批。只有整批日程均未变更时可以撤销，撤销后可以重新导入。</p>
       <article v-for="batch in batches" :key="batch.post + batch.date" class="record">
         <div class="row"><strong>{{ batch.date }} 开始</strong><span>{{ batch.count }} 项</span>
-          <RouterLink :to="{ path: '/community', query: { post: batch.post } }">查看原帖 #{{ batch.post }}</RouterLink>
+          <strong v-if="batch.post<0">{{batch.exampleTitle||'示例计划'}}</strong>
+          <RouterLink v-else :to="{ path: '/community', query: { post: batch.post } }">查看原帖 #{{ batch.post }}</RouterLink>
           <button v-if="batch.canUndo" :disabled="busy" @click="confirm = batch">撤销导入</button>
           <small v-else>旧记录，请前往个人日程管理</small>
         </div>

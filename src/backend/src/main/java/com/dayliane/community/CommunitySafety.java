@@ -99,7 +99,13 @@ public class CommunitySafety {
     @Transactional
     public void block(long user, long post, Long comment) {
         long author = community.subject(user, post, comment).author();
+        blockAuthor(user,author);
+    }
+
+    void blockAuthor(long user,long author) {
         if (author == user) throw new BusinessException(400, "不能屏蔽自己");
+        jdbc.update("delete from community_follow where (follower_id=? and author_id=?) or (follower_id=? and author_id=?)",
+                user, author, author, user);
         jdbc.update("insert into community_block(user_id,blocked_id) values(?,?) on duplicate key update blocked_id=?", user, author, author);
     }
 

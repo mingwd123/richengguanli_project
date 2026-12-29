@@ -2,6 +2,10 @@ import type { Notification } from '@web/types'
 
 export function noticeTarget(n: Notification) {
   const id = n.relatedId
+  if (n.type === 'community' && n.relatedType === 'community_dm') return id ? '/community?dm=' + id : '/community?dm=all'
+  if (n.type === 'community' && n.relatedType === 'recruit_request') return '/community?recruit=manage'
+  if (n.type === 'community' && n.relatedType === 'recruit_result') return '/community?recruit=mine'
+  if (n.type === 'community' && n.relatedType === 'community_follow') return id ? '/community?profile=' + id : '/community'
   if (n.type === 'community') return id ? '/community?post=' + id : '/community'
   if (n.type.startsWith('fatigue_')) return n.type === 'fatigue_survey' ? '/fatigue' : '/fatigue?tab=report'
   if (n.relatedType === 'schedule' && id) return '/schedules/' + id

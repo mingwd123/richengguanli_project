@@ -1,5 +1,7 @@
 package com.dayliane.community;
 
+import com.dayliane.notification.NotificationService;
+
 import com.dayliane.auth.AuthService;
 import com.dayliane.common.ApiResponse;
 import jakarta.servlet.http.HttpServletRequest;
@@ -15,8 +17,15 @@ public class CommunityController {
     private final CommunityAppeals appeals;
     private final CommunityPlanService plans;
     private final CommunitySafety safety;
+    private final CommunitySocial social;
+    private final CommunityChallenges challenges;
 
-    public CommunityController(AuthService auth, CommunityService community, CommunityPlanService plans, CommunitySafety safety, CommunityAppeals appeals) {
+    private final NotificationService notifications;
+
+    public CommunityController(AuthService auth, CommunityService community, CommunityPlanService plans, CommunitySafety safety, CommunityAppeals appeals, CommunitySocial social, CommunityChallenges challenges,NotificationService notifications) {
+        this.notifications=notifications;
+        this.challenges=challenges;
+        this.social=social;
         this.appeals = appeals;
         this.safety = safety;
         this.auth = auth;
@@ -51,11 +60,97 @@ public class CommunityController {
         return ApiResponse.success(true);
     }
 
+    @GetMapping("/challenges")
+    public ApiResponse<?> challenges(HttpServletRequest request) {
+        return ApiResponse.success(challenges.board(user(request)));
+    }
+
+    @PutMapping("/challenges/{id}/membership")
+    public ApiResponse<?> changeChallenge(HttpServletRequest request,@PathVariable int id,@RequestParam String action) {
+        challenges.change(user(request),id,action);
+        return ApiResponse.success(true);
+    }
+
+    @PutMapping("/challenges/{id}/checkins")
+    public ApiResponse<?> checkin(HttpServletRequest request,@PathVariable int id,@RequestBody CommunityChallenges.Check body) {
+        challenges.check(user(request),id,body,false);
+        return ApiResponse.success(true);
+    }
+
+    @DeleteMapping("/challenges/{id}/checkins")
+    public ApiResponse<?> undoCheckin(HttpServletRequest request,@PathVariable int id,@RequestParam java.time.LocalDate day) {
+        challenges.check(user(request),id,new CommunityChallenges.Check(day,null,false),true);
+        return ApiResponse.success(true);
+    }
+
+    @GetMapping("/interactions")
+    public ApiResponse<?> interactions(HttpServletRequest request,@RequestParam(defaultValue="1") int page,
+                                       @RequestParam(defaultValue="all") String filter) {
+        long actor=user(request);
+        community.requireEnabled();
+        return ApiResponse.success(notifications.interactions(actor,page,filter));
+    }
+
+    @GetMapping("/interactions/unread")
+    public ApiResponse<?> unread(HttpServletRequest request) {
+        long actor=user(request);
+        community.requireEnabled();
+        return ApiResponse.success(notifications.unreadInteractions(actor));
+    }
+
+    @PutMapping("/interactions/read")
+    public ApiResponse<?> readInteractions(HttpServletRequest request) {
+        long actor=user(request);
+        community.requireEnabled();
+        notifications.readInteractions(actor);
+        return ApiResponse.success(true);
+    }
+
+    @GetMapping("/topics")
+    public ApiResponse<?> topics(HttpServletRequest request) {
+        return ApiResponse.success(social.topics(user(request)));
+    }
+
+    @GetMapping("/profile")
+    public ApiResponse<?> mine(HttpServletRequest request) {
+        long actor=user(request);
+        return ApiResponse.success(social.profile(actor,actor));
+    }
+
+    @GetMapping("/profiles/{id}")
+    public ApiResponse<?> profile(HttpServletRequest request,@PathVariable long id) {
+        return ApiResponse.success(social.profile(user(request),social.userOf(id)));
+    }
+
+    record Bio(String bio,Boolean showChallenges) {}
+    @PutMapping("/profile")
+    public ApiResponse<?> bio(HttpServletRequest request,@RequestBody Bio body) {
+        return ApiResponse.success(social.bio(user(request),body.bio(),body.showChallenges()));
+    }
+
+    @GetMapping("/people")
+    public ApiResponse<?> people(HttpServletRequest request,@RequestParam boolean fans) {
+        return ApiResponse.success(social.people(user(request),fans));
+    }
+
+    @PutMapping("/profiles/{id}/follow")
+    public ApiResponse<?> follow(HttpServletRequest request,@PathVariable long id,@RequestParam boolean active) {
+        social.follow(user(request),social.userOf(id),active);
+        return ApiResponse.success(true);
+    }
+
+    @GetMapping("/schedule-candidates")
+    public ApiResponse<?> schedules(HttpServletRequest request,@RequestParam java.time.LocalDate start,@RequestParam java.time.LocalDate end) {
+        return ApiResponse.success(plans.candidates(user(request),start,end));
+    }
+
     @GetMapping("/posts")
     public ApiResponse<?> feed(HttpServletRequest request, @RequestParam(defaultValue="latest") String view,
                                @RequestParam(defaultValue="") String category, @RequestParam(defaultValue="") String keyword,
-                               @RequestParam(defaultValue="1") int page) {
-        return ApiResponse.success(community.feed(user(request), view, category, keyword, page));
+                               @RequestParam(defaultValue="") String topic,@RequestParam(defaultValue="") String kind,
+                               @RequestParam(required=false) Long author,@RequestParam(defaultValue="1") int page,
+                               @RequestParam(required=false) Long folder) {
+        return ApiResponse.success(community.discover(user(request),view,category,keyword,page,topic,kind,author,folder));
     }
 
     @PostMapping("/posts")
@@ -78,6 +173,11 @@ public class CommunityController {
         return imageResponse(community.image(user(request), id));
     }
 
+    @GetMapping("/posts/{id}/photos/{index}")
+    public org.springframework.http.ResponseEntity<byte[]> photo(HttpServletRequest request,@PathVariable long id,@PathVariable int index) {
+        return imageResponse(community.photo(user(request),id,index));
+    }
+
     static org.springframework.http.ResponseEntity<byte[]> imageResponse(byte[] bytes) {
         return org.springframework.http.ResponseEntity.ok().header("Cache-Control", "private, no-store")
                 .header("X-Content-Type-Options", "nosniff").contentType(org.springframework.http.MediaType.IMAGE_JPEG).body(bytes);
@@ -90,6 +190,18 @@ public class CommunityController {
     }
 
     public record Target(Long commentId, String reason, Integer revision) {}
+
+    @PutMapping("/posts/{id}/answer")
+    public ApiResponse<?> answer(HttpServletRequest request,@PathVariable long id,@RequestBody Target body) {
+        community.answer(user(request),id,body.commentId());
+        return ApiResponse.success(true);
+    }
+
+    @PutMapping("/posts/{id}/pin")
+    public ApiResponse<?> pin(HttpServletRequest request,@PathVariable long id,@RequestParam boolean active) {
+        community.pin(user(request),id,active);
+        return ApiResponse.success(true);
+    }
 
     @PostMapping("/posts/{id}/reports")
     public ApiResponse<?> report(HttpServletRequest request, @PathVariable long id, @RequestBody Target target) {
@@ -143,6 +255,12 @@ public class CommunityController {
     public ApiResponse<?> remove(HttpServletRequest request, @PathVariable long id, @PathVariable long commentId) {
         community.removeComment(user(request), id, commentId);
         return ApiResponse.success(true);
+    }
+
+    @GetMapping("/examples")
+    public ApiResponse<?> examples(HttpServletRequest request) {
+        user(request);
+        return ApiResponse.success(plans.examples());
     }
 
     @GetMapping("/imports")
