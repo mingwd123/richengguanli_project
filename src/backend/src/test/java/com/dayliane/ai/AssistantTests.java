@@ -48,6 +48,29 @@ class AssistantTests {
         assertThat(companion.message(token).data()).containsEntry("message","一起歇一会儿吧");
         verify(transport).send(any(),argThat(body->body.contains("pendingToday")&&!body.contains("私人标题")&&!body.contains("团团")),anyString(),any());
     }
+    @Test void companionUnlocksUseDaysAndRoundsUseTheAccountDay() {
+        long uid=auth.register("15109099779","Abc12345","A","Asia/Shanghai");
+        String token="Bearer "+auth.issueAccessToken(uid);
+        long midnight=day.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        companion.round(token,new CompanionController.Round("focus",midnight-1,25));
+        companion.round(token,new CompanionController.Round("rest",midnight,5));
+        var before=day.minusDays(2);
+        var after=day.minusDays(1);
+        assertThat(companion.diary(token,YearMonth.from(before).toString()).data().get(before).focus).isEqualTo(25);
+        assertThat(companion.diary(token,YearMonth.from(after).toString()).data().get(after).rests).isEqualTo(1);
+        assertThat(companion.pet(token).data().xp()).isEqualTo(7);
+        var flower=new CompanionController.Look("小白","snow","flower");
+        db.update("update cat_companion set visits=2 where user_id=?",uid);
+        assertThatThrownBy(()->companion.update(token,flower)).isInstanceOf(BusinessException.class);
+        db.update("update cat_companion set visits=3 where user_id=?",uid);
+        assertThat(companion.update(token,flower).data().xp()).isEqualTo(17);
+        var forest=new CompanionController.Look("小白","snow","flower","gentle","forest");
+        db.update("update cat_companion set visits=29 where user_id=?",uid);
+        assertThatThrownBy(()->companion.update(token,forest)).isInstanceOf(BusinessException.class);
+        db.update("update cat_companion set visits=30 where user_id=?",uid);
+        assertThat(companion.update(token,forest).data().room()).isEqualTo("forest");
+    }
+
     @Test void diaryIsScopedAndDeduplicatesCompletedTimers() {
         long uid=auth.register("15109099777","Abc12345","A","Asia/Shanghai");
         String token="Bearer "+auth.issueAccessToken(uid);

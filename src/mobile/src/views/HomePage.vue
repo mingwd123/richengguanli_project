@@ -311,7 +311,7 @@ button.next,.new {border:0;text-align:left;color:var(--text)}
 .actions {position:relative;width:fit-content;max-width:100%}
 .mood p {pointer-events:none}
 .baseline{display:block;max-width:51%;font-size:12px;margin-top:4px}
-.mood b,.score {color:var(--accent)}
+.mood b,.score,.mood :deep(.house-link),.mood :deep(.house-link span) {color:var(--accent)}
 .mood h2 {margin:5px 0 1px;font-size:27px;letter-spacing:1px}
 .score {display:flex;align-items:baseline;gap:4px;font-size:12px}
 .score strong {font-size:21px}

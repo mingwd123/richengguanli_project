@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { ref, watch, type Ref } from 'vue'
 import { catOwner, type CatRequest } from './companion'
 
 export type Entry={visited:boolean;completed:number;focus:number;rests:number;score:number|null}
@@ -8,6 +8,18 @@ const buffers=new Map<number,Round[]>()
 const sending=new Map<number,Promise<void>>()
 export const revision=ref(0)
 export const hasPending=ref(false)
+// Opening the house already loads the profile. While it stays open, defer
+// refreshes until the current action finishes so they cannot cancel a save.
+export function watchRoundGrowth(isOpen:Ref<boolean>,busy:Ref<string>,refresh:()=>void){
+  let seen=revision.value
+  return watch([revision,isOpen,busy],([current,open,action])=>{
+    if(!open){seen=current;return}
+    if(action || current===seen)return
+    seen=current
+    refresh()
+  })
+}
+
 function buffer(uid:number){
   if(!buffers.has(uid)){
     let rows:Round[]=[]
@@ -38,12 +50,13 @@ export function flushRounds(uid:number,request:CatRequest):Promise<void>{
     while(rows.length && uid===catOwner.value){
       const r=rows[0]
       if(r.endedAt>Date.now()-30*86400000){
-        try{await request('/companion/round',{method:'POST',body:JSON.stringify(r)})}
-        catch(e:any){if(e?.code!==400)break}
+        try{
+          await request('/companion/round',{method:'POST',body:JSON.stringify(r)})
+          if(uid===catOwner.value)revision.value++
+        }catch(e:any){if(e?.code!==400)break}
       }
       rows.shift()
       persist(uid)
-      revision.value++
     }
   }).finally(()=>{sending.delete(uid);if(uid===catOwner.value)hasPending.value=!!rows.length})
   sending.set(uid,job)

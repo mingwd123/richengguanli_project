@@ -2,7 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { X, PawPrint, Sparkles, Heart, Check, Sun, Moon, CloudRain, CloudSnow, Cloud, Settings2 } from 'lucide-vue-next'
 import CatDiary from './CatDiary.vue'
-import { flushRounds } from '../utils/catDiary'
+import { flushRounds, watchRoundGrowth } from '../utils/catDiary'
 import { character, growth, milestones, personalities } from '../utils/companion'
 import DaiCat from './DaiCat.vue'
 import { accessories, catProfile as cat, catQuiet, catMessage, coats, connectCat, occasion, petCat, saveCat, setQuiet, skyFor, type CatRequest, type Sky } from '../utils/companion'
@@ -25,6 +25,10 @@ const progress=computed(()=>growth(cat.value.xp??0))
 const preview=computed(()=>tab.value==='look'?draft.value:cat.value)
 const tone=computed(()=>character(preview.value.personality))
 const isOpen=ref(false)
+watchRoundGrowth(isOpen,busy,()=>{
+  // Keep unsaved outfit edits when a timer ends in the background.
+  void connectCat(props.uid,props.request,true).catch(()=>{})
+})
 function changeTab(t:string){
   tab.value=t
   error.value=''
