@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import PullRefresh from '@/components/PullRefresh.vue'
 import { useCatStore } from '@/stores/cat'
 import { computed, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
 import { collectPages, shiftDay, weekOf } from '@/utils/planner'
+import SwipeEntry from '@/components/SwipeEntry.vue'
 import ScheduleEditPage from './ScheduleEditPage.vue'
 import AppToast from '@/components/AppToast.vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -52,30 +54,84 @@ function openSheet(item: Schedule) {
   sheetOpen.value = true
 }
 
+const copy=ref<Schedule>()
+const defer=ref(false)
+const undo=ref<Schedule>()
+const owner=ref(0)
+const pins=ref<number[]>([])
+const pinKey=()=> 'dayliane.mobile.pins.'+owner.value
+function pin(item:Schedule){
+  if(!owner.value){toast.error('无法确认当前账号，请刷新后重试');return}
+  const ids=pins.value.includes(item.id)?pins.value.filter(id=>id!==item.id):[item.id,...pins.value]
+  try {localStorage.setItem(pinKey(),JSON.stringify(ids));pins.value=ids}
+  catch {toast.error('置顶保存失败')}
+}
+function detail(item:Schedule){
+  if(sheetOpen.value)return
+  // Only the history entry for this visit remembers the selected calendar date.
+  history.replaceState({...history.state,selectedDay:date.value},'')
+  router.push('/schedules/'+item.id)
+}
+async function share(item:Schedule){
+  const text=item.title+' · '+(Number.isFinite(start(item))?dateKeyInTimezone(start(item),cachedTimezone.value || undefined)+' '+clock.value.format(start(item)):'全天')
+  try{
+    if(navigator.share)await navigator.share({text})
+    else {await navigator.clipboard.writeText(text);toast.success('已复制标题和时间')}
+  }catch(e:any){if(e.name!=='AbortError')toast.error('当前设备暂不支持分享')}
+}
+function remove(item:Schedule){
+  const what=item.seriesId?(item.occurrenceDate?'此日程实例':'整个重复系列'):'日程及其附件'
+  void runAction(item,'delete','确定删除「'+item.title+'」的'+what+'？删除后不可撤销。')
+}
+let undoTimer:number
+async function refreshDay(){
+  if(viewMode.value==='month')await loadMonth()
+  else await load()
+}
 const sheetItems = computed<ActionSheetItem[]>(() => {
   const item = sheetTarget.value
   if (!item) return []
   const list: ActionSheetItem[] = [
+    { label: '查看详情', handler: () => detail(item) },
     { label: '编辑', handler: () => openEditor(item.id) },
+    { label: '复制日程', handler: () => openEditor(undefined,item) },
+    { label: pins.value.includes(item.id)?'取消置顶':'置顶（本机）',handler:()=>pin(item) },
+    { label: '分享标题与时间', handler: () => share(item) },
   ]
   if (item.status === 'pending') {
-    list.unshift({ label: '完成', handler: () => runAction(item, 'complete') })
+    list.unshift({ label:item.progressTrackingEnabled?'更新进度':'完成', handler: () => runAction(item, 'complete') })
+    list.push({label:'延期一天',handler:()=>openEditor(item.id,undefined,true)})
+    if(!item.recoveryType)list.push({label:'开始专注',handler:()=>router.push({path:'/',query:{focus:item.id}})})
     list.push({ label: '取消日程', danger: true, handler: () => runAction(item, 'cancel', '确认取消此日程？') })
   }
   if (item.status === 'cancelled') {
     list.unshift({ label: '恢复', handler: () => runAction(item, 'restore') })
   }
+  list.push({label:'删除',danger:true,handler:()=>remove(item)})
   return list
 })
 
-async function runAction(item: Schedule, action: 'complete' | 'cancel' | 'restore', confirmText = '') {
+async function runAction(item: Schedule, action: 'complete' | 'cancel' | 'restore' | 'uncomplete' | 'delete', confirmText = '') {
   if (actingId.value !== null) return
+  if(action==='complete'&&item.progressTrackingEnabled){detail(item);return}
+  if(action==='complete'&&item.sourceTeamTaskId)confirmText='这将同时完成关联的团队任务，确认继续？'
   if (confirmText && !window.confirm(confirmText)) return
   actingId.value = item.id
   try {
-    await auth.authedRequest(`/schedules/${item.id}/${action}`, { method: 'PUT' })
-    if (action === 'complete') cat.note('/schedules/' + item.id + '/edit')
-    toast.success(action === 'complete' ? '日程已完成' : action === 'cancel' ? '日程已取消' : '日程已恢复')
+    if(action==='delete')await auth.authedRequest('/schedules/'+item.id,{method:'DELETE'})
+    else await auth.authedRequest('/schedules/'+item.id+'/'+action,{method:'PUT'})
+    undo.value=undefined
+    clearTimeout(undoTimer)
+    if(action==='complete'){
+      cat.note('/schedules/'+item.id)
+      if(!item.sourceTeamTaskId){
+        undo.value=item
+        undoTimer=window.setTimeout(()=>undo.value=undefined,6000)
+      }else toast.success('团队任务已同步完成')
+    }else{
+      if(action==='delete'&&pins.value.includes(item.id))pin(item)
+      toast.success(action==='delete'?'已删除':action==='cancel'?'日程已取消':'已恢复待办')
+    }
     await load()
   } catch (e: any) {
     toast.error(e?.message || '操作失败')
@@ -86,12 +142,16 @@ async function runAction(item: Schedule, action: 'complete' | 'cancel' | 'restor
 const route = useRoute()
 const editor = ref<HTMLDialogElement>()
 const editing = computed(() => typeof route.query.editor === 'string' && /^(new|[1-9]\d*)$/.test(route.query.editor) ? route.query.editor : '')
-function openEditor(id?: number) {
+function openEditor(id?: number, source?:Schedule, postpone=false) {
+  copy.value=source
+  defer.value=postpone
   if (!sheetOpen.value) router.push({query:{...route.query, editor:id || 'new'}})
 }
 function closeEditor(saved = false) {
   if (window.history.state?.back?.split('?')[0] === '/schedule') router.back()
   else router.replace({query:{...route.query, editor:undefined}})
+  copy.value=undefined
+  defer.value=false
   if (saved) {
     load()
     if (viewMode.value === 'month') loadMonth()
@@ -104,7 +164,9 @@ watch(editing, async value => {
 }, {immediate:true})
 
 const now = ref(Date.now())
-const date = ref(dateKeyInTimezone())
+const previousDay=window.history.state?.selectedDay
+const rememberedDay=typeof previousDay==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(previousDay)?previousDay:''
+const date = ref(rememberedDay||dateKeyInTimezone())
 const week = computed(() => weekOf(date.value))
 const today = computed(() => dateKeyInTimezone(now.value, cachedTimezone.value || undefined))
 const weekdays = ['一','二','三','四','五','六','日']
@@ -238,24 +300,29 @@ onMounted(async () => {
   }, 15000)
   const profile = await auth.authedRequest<UserProfile>('/user/profile').catch(() => null)
   if (profile?.timezone) {
+    owner.value=profile.id
+    try{
+      const stored=JSON.parse(localStorage.getItem(pinKey())||'[]')
+      if(Array.isArray(stored))pins.value=stored.filter(Number.isSafeInteger)
+    }catch{}
     cachedTimezone.value = profile.timezone
     setDisplayTimezone(cachedTimezone.value)
     now.value = Date.now()
-    if (!loadId) date.value = dateKeyInTimezone()
+    if (!loadId && !rememberedDay) date.value = dateKeyInTimezone()
   }
   load()
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => {clearInterval(timer);clearTimeout(undoTimer)})
 const clock = computed(() => new Intl.DateTimeFormat('zh-CN', {
   timeZone: cachedTimezone.value || undefined, hour:'2-digit', minute:'2-digit', hour12:false,
 }))
 function start(item: Schedule) {
   return Date.parse(item.startTime || item.deadlineTime || item.endTime) || Infinity
 }
-const sortedItems = computed(() => [...items.value].sort((a,b) => start(a) - start(b)))
+const sortedItems = computed(() => [...items.value].sort((a,b) => Number(pins.value.includes(b.id))-Number(pins.value.includes(a.id)) || start(a) - start(b)))
 const nowIndex = computed(() => {
   if (date.value !== today.value) return -1
-  const i = sortedItems.value.findIndex(item => start(item) > now.value)
+  const i = sortedItems.value.findIndex(item => !pins.value.includes(item.id) && start(item) > now.value)
   return i < 0 ? items.value.length : i
 })
 const completed = computed(() => items.value.filter(i => i.status === 'completed').length)
@@ -273,6 +340,7 @@ function countdownOf(item: Schedule) {
 
 <template>
   <div class="page planner">
+    <PullRefresh :refresh="refreshDay" :disabled="loading || monthLoading || !!editing || sheetOpen || actingId!==null"/>
     <header class="page-header">
       <div><h1>日程</h1><p class="page-subtitle">{{ date.slice(0,4) }} 年 {{ Number(date.slice(5,7)) }} 月</p></div>
       <button class="add" @click="openEditor()">＋ 新建</button>
@@ -316,24 +384,28 @@ function countdownOf(item: Schedule) {
         <div v-if="index === nowIndex" class="now">{{ clock.format(now) }} 现在</div>
         <article @click.capture="sheetOpen && $event.stopPropagation()" v-bind="bindLongPress(item)" :style="{'--tone':tone(item)}" @contextmenu.prevent="openSheet(item)">
           <time>{{ isFinite(start(item)) ? clock.format(start(item)) : '全天' }}</time>
+          <SwipeEntry :title="item.title" :pending="item.status==='pending'" :locked="actingId!==null" :progress="item.progressTrackingEnabled" @complete="runAction(item,'complete')" @defer="openEditor(item.id,undefined,true)" @remove="remove(item)">
           <div class="entry card">
-            <button class="main" @click="openEditor(item.id)">
+            <button class="main" @click="detail(item)">
+              <small v-if="pins.includes(item.id)">置顶</small>
               <small>{{ item.groupName || '个人' }} · {{ timeTypeLabel(item.timeType) }}<template v-if="item.rrule"> · {{ describeRrule(item.rrule) }}</template></small>
               <strong :class="{done:item.status !== 'pending'}">{{ item.title }}</strong><span v-if="item.recoveryType" class="recovery-badge">恢复 · {{ item.fatigueLabel }}</span>
               <small v-if="item.endTime">结束 {{ clock.format(new Date(item.endTime)) }}</small>
             </button>
             <div class="tools">
               <small :class="item.status === 'pending' ? (isOverdue(item) ? 'late' : 'countdown-' + urgency(primaryTime(item), item.timeType)) : ''">{{ item.status === 'completed' ? '已完成' : item.status === 'cancelled' ? '已取消' : countdownOf(item) || '待办' }}</small>
-              <button v-if="item.status !== 'completed'" :disabled="actingId !== null" @click="runAction(item,item.status === 'pending' ? 'complete' : 'restore')">{{ item.status === 'pending' ? '完成' : '恢复' }}</button>
+              <button v-if="item.status !== 'completed'" :disabled="actingId !== null" @click="runAction(item,item.status === 'pending' ? 'complete' : 'restore')">{{ item.status === 'pending' ? item.progressTrackingEnabled?'进度':'完成' : '恢复' }}</button>
               <button aria-label="更多操作" @click="openSheet(item)">•••</button>
             </div>
           </div>
+          </SwipeEntry>
         </article>
       </template>
       <div v-if="nowIndex === items.length" class="now">{{ clock.format(now) }} 现在</div>
     </div>
+    <div v-if="undo" class="undo" role="status">已完成日程 <button :disabled="actingId!==null" @click="runAction(undo,'uncomplete')">撤销</button></div>
     <dialog ref="editor" aria-label="日程编辑面板" @cancel.prevent="closeEditor()">
-      <ScheduleEditPage v-if="editing" :key="editing" :editor-id="editing" :selected-date="date" @close="closeEditor"/>
+      <ScheduleEditPage v-if="editing" :key="editing" :editor-id="editing" :copy="copy" :defer="defer" :selected-date="date" @close="closeEditor"/>
       <AppToast/>
     </dialog>
     <ActionSheet :open="sheetOpen" :title="sheetTarget?.title" :items="sheetItems" @close="sheetOpen = false"/>
@@ -341,6 +413,8 @@ function countdownOf(item: Schedule) {
 </template>
 
 <style scoped>
+.undo {position:fixed;bottom:calc(82px + var(--safe-bottom));left:50%;transform:translateX(-50%);background:#163733;color:white;border-radius:18px;padding:4px 18px;display:flex;align-items:center;gap:20px;z-index:6;white-space:nowrap}
+.undo button {color:#90ecd8;font-weight:600}
 button {border:0;background:none;color:inherit;padding:0;min-height:44px;cursor:pointer}
 .calendar {padding:4px 6px 10px;border-radius:22px}
 .controls,.summary,.tools,.now {display:flex;align-items:center}

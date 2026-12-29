@@ -19,6 +19,7 @@ spring:
         - classpath:db/migration/V40__community_appeals.sql
         - classpath:db/migration/V41__community_image_moderation.sql
         - classpath:db/migration/V42__schedule_attachment.sql
+        - classpath:db/migration/V46__execution.sql
 
 app:
   http:

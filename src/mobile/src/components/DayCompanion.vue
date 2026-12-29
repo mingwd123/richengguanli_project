@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+import { completedTarget } from '../utils/companion'
+import { execution, type Target } from '@web/utils/execution'
 import { logRound } from '@web/utils/catDiary'
 import { catProfile } from '@web/utils/companion'
 import DaiCat from '@web/components/DaiCat.vue'
@@ -51,7 +53,11 @@ function tick() {
   // When a sleeping tab wakes, the parent may still be displaying yesterday.
   const date = dateKeyInTimezone(now.value, props.zone)
   const {focus,restUntil}=state.value
-  if(focus?.until && focus.until<=now.value)logRound(props.user,auth.authedRequest,'focus',focus.until,focus.duration/minute)
+  if(focus?.until && focus.until<=now.value){
+    logRound(props.user,auth.authedRequest,'focus',focus.until,focus.duration/minute)
+    const finished=completedTarget(focus,now.value)
+    if(finished)execution(props.user,finished.target,auth.authedRequest).enqueue([finished.round])
+  }
   if(restUntil && restUntil<=now.value)logRound(props.user,auth.authedRequest,'rest',restUntil,5)
   settle(state.value,now.value,date,props.zone)
 }
@@ -110,6 +116,17 @@ function open(tab: 'focus'|'review') {
     }).catch(() => { /* The daily summary remains available offline. */ })
   }
 }
+function focusOn(title:string,target:Target){
+  tick()
+  open('focus')
+  if(!state.value.focus && !state.value.restUntil){
+    state.value.finished=undefined
+    state.value.focus={...startFocus(minutes.value,now.value),title,target,startedAt:now.value}
+    return true
+  }
+  return false
+}
+defineExpose({focusOn})
 function toggle() {
   tick()
   const s = state.value
@@ -156,6 +173,7 @@ function stop() {
     <dialog ref="panel" :aria-label="view==='focus' ? '专注陪伴' : '每日总结'">
       <header><b>{{ view==='focus' ? label : '每日总结' }}</b><button aria-label="关闭" @click="panel?.close()">×</button></header>
       <template v-if="view==='focus'">
+        <strong v-if="state.focus?.title" style="overflow-wrap:anywhere">{{state.focus.title}}</strong>
         <div class="dial"  :style="{'--progress':Math.max(0,progress)*360+'deg'}">
           <DaiCat :studying="!!state.focus?.until" :pose="state.restUntil ? 4 : state.finished === 'focus' ? 0 : 1"/>
           <strong role="timer">{{ state.finished ? '00:00' : clockText(left) }}</strong>

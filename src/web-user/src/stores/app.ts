@@ -1,3 +1,4 @@
+import { useExecutionRetry } from '../utils/execution'
 import { defineStore } from 'pinia'
 import { ref, computed, reactive } from 'vue'
 import { apiDownload, apiRequest } from '../api/http'
@@ -77,6 +78,7 @@ export const useAppStore = defineStore('app', () => {
   const registrationStatusError = ref(false)
   const scheduleModalOpen = ref(false)
   const profile = ref<UserProfile | null>(null)
+  useExecutionRetry(()=>profile.value?.id||0,request)
   const schedules = ref<Schedule[]>([])
   const taskGroups = ref<TaskGroup[]>([])
   const teamTaskGroups = ref<Record<number, TaskGroup[]>>({})

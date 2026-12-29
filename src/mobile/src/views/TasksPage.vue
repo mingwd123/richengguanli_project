@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PullRefresh from '@/components/PullRefresh.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
@@ -112,6 +113,7 @@ function more(task: MyTask) {
 
 <template>
   <div class="page planner">
+    <PullRefresh :refresh="load" :disabled="loading || sheetOpen"/>
     <header class="page-header">
       <div><h1>任务</h1><p class="page-subtitle">我的团队任务</p></div>
       <router-link class="add" to="/tasks/new">＋ 新建</router-link>

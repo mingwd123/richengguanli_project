@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PullRefresh from '@/components/PullRefresh.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useToast } from '@/stores/toast'
@@ -63,11 +64,15 @@ async function markAllRead() {
   }
 }
 
+async function refreshInbox(){
+  await Promise.all([load(),unread.refresh()])
+}
 onMounted(load)
 </script>
 
 <template>
   <div class="page planner inbox">
+    <PullRefresh :refresh="refreshInbox" :disabled="loading || marking"/>
     <header class="page-header">
       <h1>通知中心</h1>
       <router-link to="/mine/notification-settings">通知偏好 ›</router-link>

@@ -28,6 +28,18 @@ public class ScheduleAttachmentController {
         return ApiResponse.success(attachments.create(auth.requireUser(request.getHeader("Authorization")),form,files));
     }
 
+    @PostMapping(path="/{id}/attachments", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<List<ScheduleAttachmentService.Info>> append(HttpServletRequest request, @PathVariable long id,
+                                                                    @RequestPart("files") List<MultipartFile> files) {
+        return ApiResponse.success(attachments.append(auth.requireUser(request.getHeader("Authorization")), id, files));
+    }
+
+    @DeleteMapping("/{id}/attachments/{fileId}")
+    public ApiResponse<Boolean> remove(HttpServletRequest request, @PathVariable long id, @PathVariable long fileId) {
+        attachments.remove(auth.requireUser(request.getHeader("Authorization")), id, fileId);
+        return ApiResponse.success(true);
+    }
+
     @GetMapping("/{id}/attachments")
     public ApiResponse<List<ScheduleAttachmentService.Info>> list(HttpServletRequest request, @PathVariable long id) {
         return ApiResponse.success(attachments.list(auth.requireUser(request.getHeader("Authorization")),id));

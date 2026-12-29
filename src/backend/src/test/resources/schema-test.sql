@@ -1,3 +1,5 @@
+DROP TABLE IF EXISTS execution_round;
+DROP TABLE IF EXISTS execution_sheet;
 DROP TABLE IF EXISTS cat_activity;
 DROP TABLE IF EXISTS cat_companion;
 DROP TABLE IF EXISTS schedule_attachment;

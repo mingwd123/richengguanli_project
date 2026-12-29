@@ -39,7 +39,7 @@ const workMinutes = ref(Number(storage?.getItem(WORK_MINUTES_KEY)) || 25)
 const breakMinutes = ref(Number(storage?.getItem(BREAK_MINUTES_KEY)) || 5)
 const suppressNotifications = ref(storage?.getItem(SUPPRESS_KEY) !== 'false')
 let owner: number | undefined
-let report:((kind:'focus'|'rest',end:number,minutes:number)=>void)|undefined
+let report:((kind:'focus'|'rest',end:number,minutes:number,task?:FocusTarget|null,start?:number)=>void)|undefined
 let restMinutes=0
 let sessionMinutes = workMinutes.value
 const records = ref<FocusRecord[]>([])
@@ -103,7 +103,7 @@ function appendRecord(finished: boolean) {
 }
 
 async function enterBreak() {
-  report?.('focus',endsAt,sessionMinutes)
+  report?.('focus',endsAt,sessionMinutes,target.value,Date.parse(startedAt))
   restMinutes=breakMinutes.value
   appendRecord(true)
   phase.value = 'break'

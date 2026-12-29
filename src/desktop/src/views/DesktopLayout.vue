@@ -23,6 +23,7 @@ import {
   updateTrayTodos,
   type TrayTodoPayload,
 } from '../services/native'
+import { execution } from '@web/utils/execution'
 import { logRound } from '@web/utils/catDiary'
 import CatHouse from '@web/components/CatHouse.vue'
 import PlanningAssistant from '@web/components/PlanningAssistant.vue'
@@ -56,7 +57,10 @@ const petPose=usePetBridge(()=>petHouse.value?.open(),()=>{void petPlanner.value
 watch(()=>route.fullPath,()=>{
   if(route.path==='/community' && route.query.diary==='1' && shell.quickTimeline.value)void shell.setQuickTimeline(false)
 })
-watch(() => store.profile?.id, id => focus.setOwner(id,id?(kind,end,minutes)=>logRound(id,store.request,kind,end,minutes):undefined), { immediate: true })
+watch(() => store.profile?.id, id => focus.setOwner(id,id?(kind,end,minutes,task,start)=>{
+  logRound(id,store.request,kind,end,minutes)
+  if(kind==='focus' && task && start)execution(id,task,store.request).enqueue([{startedAt:start,minutes}])
+}:undefined), { immediate: true })
 onUnmounted(() => focus.setOwner(undefined))
 const SHOWN_NATIVE_IDS_KEY = 'dayliane_desktop_notice_ids'
 let notificationTimer: ReturnType<typeof setInterval> | undefined

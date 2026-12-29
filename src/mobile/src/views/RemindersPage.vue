@@ -45,7 +45,7 @@ function setTargetType(value: string) {
 }
 
 function openTarget(item: Reminder) {
-  if (item.targetType === 'schedule') router.push(`/schedules/${item.targetId}/edit`)
+  if (item.targetType === 'schedule') router.push(`/schedules/${item.targetId}`)
   else router.push(`/tasks/${item.targetId}`)
 }
 

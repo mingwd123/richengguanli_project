@@ -2,7 +2,7 @@ export const formats = ['jpg','jpeg','png','webp','pdf','doc','docx','xls','xlsx
 export function fileSize(bytes: number) {
   return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.ceil(bytes / 1024) + ' KB'
 }
-export function fileError(file: File, current: File[]) {
+export function fileError(file: File, current: {name:string;size:number;lastModified?:number}[]) {
   if (current.length >= 5) return '最多添加 5 个附件'
   if (!file.name.includes('.') || !formats.includes(file.name.split('.').pop()!.toLowerCase())) return '不支持此格式'
   if (!file.size || file.size > 5 * 1048576) return '文件不能为空，单个文件最大 5 MB'

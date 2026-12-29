@@ -26,7 +26,7 @@ export function todayMood(day?: TodayOverview | null, response?: FatigueSurveyTo
 
 export function agenda(day: TodayOverview, now: number) {
   const items = [
-    ...day.personalSchedules.map(item => ({item, team:false, source:item.groupName || '个人日程', to:'/schedules/'+item.id+'/edit'})),
+    ...day.personalSchedules.map(item => ({item, team:false, source:item.groupName || '个人日程', to:'/schedules/'+item.id})),
     ...day.teamTasks.map(item => ({item, team:true, source:'团队 · '+item.teamName, to:'/tasks/'+item.id})),
   ]
   return items.map(({item, team, source, to}) => {

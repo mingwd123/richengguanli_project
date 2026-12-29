@@ -132,6 +132,12 @@ const router = createRouter({
       meta: { requiresAuth: true, title: '新建日程' },
     },
     {
+      path: '/schedules/:id',
+      name: 'ScheduleDetail',
+      component: () => import('@/views/ScheduleDetailPage.vue'),
+      meta: { requiresAuth: true, title: '日程详情' },
+    },
+    {
       path: '/schedules/:id/edit',
       name: 'ScheduleEdit',
       component: () => import('@/views/ScheduleEditPage.vue'),

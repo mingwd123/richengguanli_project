@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ExecutionPanel from "../components/ExecutionPanel.vue"
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
@@ -433,6 +434,8 @@ onMounted(loadDetail)
         <p v-if="!task.events?.length" class="muted" style="padding:12px 0">暂无操作记录</p>
       </div>
 
+      <ExecutionPanel v-if="store.profile" :key="store.profile.id+'-'+task.id" :owner="store.profile.id"
+        kind="team_task" :target-id="task.id" :request="store.request" style="margin-top:20px"/>
       <!-- 创建者/管理员操作 -->
       <div v-if="isCreatorOrAdmin" class="form-actions" style="margin-top:24px">
         <button v-if="task.status === 'pending_approval' && task.canReview" :disabled="reviewSaving || hasVacancies" :title="hasVacancies ? '请先补齐执行人' : '通过审批'" class="primary" @click="reviewApproval('approve')">通过审批</button>

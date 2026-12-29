@@ -682,6 +682,7 @@ public class ScheduleService {
         } else {
             jdbc.update("update schedule set deleted_at=utc_timestamp(), deleted_by=? where id=? and user_id=?", userId, id, userId);
         }
+        if (seriesId == null || retainedSeriesAnchor) removeExecution(id, userId);
         if (seriesId == null) jdbc.update("delete from schedule_attachment where user_id=? and schedule_id=?", userId, id);
         if (retainedSeriesAnchor) pausePendingReminders("schedule", id, userId);
         else cancelRestorableReminders("schedule", id, userId);
@@ -1545,10 +1546,16 @@ public class ScheduleService {
                 java.sql.Date.valueOf(date), id, userId);
     }
 
+    private void removeExecution(long id, long userId) {
+        jdbc.update("delete from execution_sheet where target_kind='schedule' and target_id=? and user_id=?", id, userId);
+        jdbc.update("delete from execution_round where target_kind='schedule' and target_id=? and user_id=?", id, userId);
+    }
+
     private void detachAndRemoveOccurrence(long id, long userId) {
         // Clear the recurrence identity together with the tombstone. This releases
         // the unique (series_id, occurrence_date) slot so an EXDATE reversal can
         // materialize the occurrence again.
+        removeExecution(id, userId);
         jdbc.update("update schedule set deleted_at=utc_timestamp(), deleted_by=?, series_id=null, rrule=null, occurrence_date=null where id=? and user_id=?", userId, id, userId);
     }
 

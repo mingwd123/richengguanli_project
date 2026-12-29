@@ -35,7 +35,7 @@ export async function apiRequest<T = any>(path: string, options: RequestInit = {
     reachabilityListener?.(false)
     const method = (options.method || 'GET').toUpperCase()
     if (multipart) throw new Error('附件需要联网保存，请检查网络后重试')
-    if (method !== 'GET') {
+    if (method !== 'GET' && !path.startsWith('/execution/')) {
       const queued = offlineMutationHandler?.({
         method,
         path,

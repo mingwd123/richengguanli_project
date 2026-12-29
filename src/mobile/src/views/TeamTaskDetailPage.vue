@@ -1,9 +1,14 @@
 <script setup lang="ts">
+import ExecutionPanel from '@web/components/ExecutionPanel.vue'
+import { cachedExecution } from '@web/utils/execution'
+
 import { useCatStore } from '@/stores/cat'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useToast } from '@/stores/toast'
+import ScheduleEditPage from './ScheduleEditPage.vue'
+import AppToast from '@/components/AppToast.vue'
 import StateBlock from '@/components/StateBlock.vue'
 import TeamTaskTimeFields from '@web/components/TeamTaskTimeFields.vue'
 import { teamTaskTimes, validateTeamTaskTime } from '@/utils/teamTaskTime'
@@ -19,6 +24,7 @@ import {
   zonedDateTimeToIso,
 } from '@web/utils/helpers'
 
+const offline=ref(false)
 const route = useRoute()
 const router = useRouter()
 const cat = useCatStore()
@@ -151,6 +157,7 @@ const permissionHint = computed(() => {
 
 async function load() {
   loading.value = true
+  offline.value=false
   error.value = ''
   try {
     const [data, fatigue, profile] = await Promise.all([
@@ -165,6 +172,7 @@ async function load() {
       setDisplayTimezone(profile.timezone)
     }
   } catch (e: any) {
+    offline.value=e?.code==='NETWORK_UNAVAILABLE'
     error.value = e?.message || '加载任务详情失败'
   } finally {
     loading.value = false
@@ -237,6 +245,21 @@ async function handleDelete() {
   }
 }
 
+const joinPanel=ref<HTMLDialogElement>()
+const joining=ref(false)
+function closeJoin(){
+  joining.value=false
+  joinPanel.value?.close()
+}
+function linked(id:number){
+  closeJoin()
+  router.push('/schedules/'+id)
+}
+function conflict(){
+  closeJoin()
+  toast.error('任务已变化或已加入，已重新读取任务')
+  void load()
+}
 onMounted(load)
 </script>
 
@@ -248,7 +271,12 @@ onMounted(load)
     </header>
 
     <StateBlock v-if="loading" kind="loading" />
-    <StateBlock v-else-if="error" kind="error" :detail="error" @retry="load" />
+    <template v-else-if="error">
+      <StateBlock kind="error" :detail="error" @retry="load"/>
+      <ExecutionPanel v-if="offline && cachedExecution(auth.executionOwner, 'team_task', Number(route.params.id))"
+        :key="auth.executionOwner+'-offline-'+route.params.id" :owner="auth.executionOwner" kind="team_task"
+        :target-id="Number(route.params.id)" :request="auth.authedRequest"/>
+    </template>
 
     <template v-else-if="task">
       <section class="card">
@@ -269,6 +297,12 @@ onMounted(load)
         </p>
         <p v-if="task.description" class="ticket-text">{{ task.description }}</p>
 
+        <router-link v-if="task.personalSchedule" class="link-schedule" :to="'/schedules/'+task.personalSchedule.id">已关联 · 查看个人日程 ›</router-link>
+        <button v-else-if="isActionable && myAssignStatus==='accepted'" type="button" class="link-schedule" :disabled="acting" @click="joining=true;joinPanel?.showModal()">＋ 加入个人日程</button>
+        <dialog ref="joinPanel" class="bottom-dialog" @cancel.prevent="closeJoin">
+          <ScheduleEditPage v-if="joining" editor-id="new" :team="task" @linked="linked" @conflict="conflict" @close="closeJoin"/>
+          <AppToast/>
+        </dialog>
         <div class="ticket-actions">
           <button
             v-if="task.canManage"
@@ -343,6 +377,11 @@ onMounted(load)
       </section>
 
       <!-- 编辑表单（管理者） -->
+      <ExecutionPanel v-if="auth.executionOwner" :key="auth.executionOwner+'-'+task.id" :owner="auth.executionOwner"
+        kind="team_task" :target-id="task.id" :request="auth.authedRequest">
+        <button v-if="isActionable && myAssignStatus==='accepted'" class="ghost-button" type="button"
+          @click="router.push({path:'/',query:{focus:task.id,focusKind:'team_task'}})">开始任务专注</button>
+      </ExecutionPanel>
       <section v-if="editOpen" class="card form-card">
         <h2>编辑任务</h2>
         <label class="field">
@@ -468,4 +507,8 @@ onMounted(load)
   display: grid;
   gap: 6px;
 }
+</style>
+
+<style scoped>
+.link-schedule {display:block;text-align:center;width:100%;padding:13px;background:var(--mist);border:0;border-radius:14px;color:var(--brand-strong);font-size:15px;font-weight:600;text-decoration:none;margin:14px 0}
 </style>

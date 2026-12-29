@@ -170,12 +170,9 @@ public class TeamTaskService {
 
     public Map<String, Object> teamTaskDetail(long taskId, long userId) {
         Map<String, Object> task = requireTeamTask(taskId);
+        requireReadableTask(task, userId);
         long teamId = longValue(task.get("teamId"));
-        permissionService.requireActiveMember(teamId, userId);
         boolean teamManager = permissionService.canManageTeam(teamId, userId);
-        if (!"approved".equals(task.get("approvalStatus")) && longValue(task.get("creatorId")) != userId && !teamManager) {
-            throw new BusinessException(403, "task is awaiting manager review");
-        }
         Map<String, Object> creator = userView(longValue(task.get("creatorId")));
         boolean exposeCompletedFatigue = fatigueService.trackingEnabledFor(userId);
         task.put("teamName", requireTeam(teamId).get("name"));
@@ -427,6 +424,8 @@ public class TeamTaskService {
         if ("completed".equals(task.get("status"))) throw new BusinessException(400, "completed task cannot be deleted");
         int updated = jdbc.update("update team_task set deleted_at=utc_timestamp(), deleted_by=? where id=? and status<>'completed' and deleted_at is null", userId, taskId);
         if (updated == 0) throw new BusinessException(409, "task status has changed");
+        jdbc.update("delete from execution_sheet where target_kind='team_task' and target_id=?", taskId);
+        jdbc.update("delete from execution_round where target_kind='team_task' and target_id=?", taskId);
         cancelActiveReminders(taskId, null);
         schedules.correctTeamMirrors(taskId, null, false, false);
         recordEvent(taskId, userId, "deleted", "删除了任务");
@@ -766,6 +765,21 @@ public class TeamTaskService {
             throw new BusinessException(403, "no permission to manage task");
         }
         return task;
+    }
+
+    public void lockReadableTask(long taskId, long userId) {
+        var task = requireTeamTaskForUpdate(taskId);
+        requireReadableTask(task, userId);
+        requireTeam(longValue(task.get("teamId")));
+    }
+
+    private void requireReadableTask(Map<String, Object> task, long userId) {
+        long teamId = longValue(task.get("teamId"));
+        permissionService.requireActiveMember(teamId, userId);
+        boolean teamManager = permissionService.canManageTeam(teamId, userId);
+        if (!"approved".equals(task.get("approvalStatus")) && longValue(task.get("creatorId")) != userId && !teamManager) {
+            throw new BusinessException(403, "task is awaiting manager review");
+        }
     }
 
     private Map<String, Object> requireTeamTask(long taskId) {

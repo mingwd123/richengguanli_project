@@ -43,6 +43,10 @@ class ScheduleAttachmentTests {
         assertThat(service.download(user,id,attachment).bytes()).isEqualTo("notes".getBytes());
         assertThat(service.list(user+1,id)).isEmpty();
         assertThatThrownBy(() -> service.download(user+1,id,attachment)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.append(user+1,id,List.of(file))).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.remove(user+1,id,attachment)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.append(user,id,List.of(file,invalid))).isInstanceOf(BusinessException.class);
+        assertThat(service.list(user,id)).hasSize(1);
         schedules.deleteSchedule(id,user);
         assertThat(service.list(user,id)).isEmpty();
         assertThat(jdbc.queryForObject("select count(*) from schedule_attachment where user_id=?",Integer.class,user)).isZero();
@@ -70,6 +74,11 @@ class ScheduleAttachmentTests {
         mvc.perform(get(path + "/" + fileId).header("Authorization",token))
                 .andExpect(status().isOk()).andExpect(content().bytes(image))
                 .andExpect(header().string("X-Content-Type-Options","nosniff"));
+        mvc.perform(multipart(path).file(notes).header("Authorization",token))
+                .andExpect(jsonPath("$.data[2].name").value("说明.md"));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(path + "/" + fileId)
+                        .header("Authorization",token)).andExpect(jsonPath("$.data").value(true));
+        assertThat(service.list(((Number)auth.requireUser(token)).longValue(),id)).hasSize(2);
     }
 
     @Test
@@ -85,6 +94,12 @@ class ScheduleAttachmentTests {
                 Long.class,user,series,created.get("id"));
         assertThat(service.list(user,other)).hasSize(1);
         assertThat(jdbc.queryForObject("select count(*) from schedule_attachment where user_id=?",Integer.class,user)).isOne();
+        long first = ((Number)created.get("id")).longValue();
+        var shared = service.append(user,other,List.of(file,file,file,file));
+        assertThat(service.list(user,first)).hasSize(5);
+        assertThatThrownBy(() -> service.append(user,first,List.of(file))).isInstanceOf(BusinessException.class);
+        service.remove(user, first, shared.get(4).id());
+        assertThat(service.list(user,other)).hasSize(4);
         schedules.deleteSeries(user,series,Map.of());
         assertThat(service.list(user,other)).isEmpty();
         assertThat(jdbc.queryForObject("select count(*) from schedule_attachment where user_id=?",Integer.class,user)).isZero();

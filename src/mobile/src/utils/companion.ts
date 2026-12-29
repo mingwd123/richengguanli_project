@@ -2,7 +2,7 @@ import { dateKeyInTimezone } from '@web/utils/helpers'
 import type { FatigueProfile, NotificationPreference } from '@web/types'
 
 export const minute = 60000
-export type Timer = { duration: number; remaining: number; until: number }
+export type Timer = { reported?:boolean; title?:string; target?:import('@web/utils/execution').Target; startedAt?:number; duration: number; remaining: number; until: number }
 export interface Companion {
   date: string
   minutes: number
@@ -21,6 +21,11 @@ export function newDay(date: string): Companion {
 export function startFocus(minutes: number, now: number): Timer {
   const duration = minutes * minute
   return {duration, remaining:duration, until:now + duration}
+}
+
+export function completedTarget(timer:Timer|undefined, now:number){
+  if(!timer?.until || timer.until>now || timer.reported || !timer.target || !timer.startedAt)return
+  return {target:timer.target,round:{startedAt:timer.startedAt,minutes:timer.duration/minute}}
 }
 
 export function remaining(timer: Timer, now: number) {

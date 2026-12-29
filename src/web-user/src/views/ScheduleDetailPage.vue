@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ExecutionPanel from "../components/ExecutionPanel.vue"
 import RecoveryControl from '../components/RecoveryControl.vue'
 import { computed, reactive, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -328,6 +329,8 @@ onUnmounted(() => clearTimeout(previewTimer))
         @updated="onProgressUpdated"
       />
 
+      <ExecutionPanel v-if="store.profile" :key="store.profile.id+'-'+schedule.id" :owner="store.profile.id"
+        kind="schedule" :target-id="schedule.id" :request="store.request" style="margin-top:20px"/>
       <div class="form-actions" style="margin-top:24px">
         <button class="primary" @click="openEdit">编辑</button>
         <button v-if="!schedule.progressTrackingEnabled && schedule.status === 'pending'" @click="handleAction('complete')">标记完成</button>

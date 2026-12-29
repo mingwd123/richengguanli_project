@@ -19,9 +19,10 @@ import java.util.zip.ZipInputStream;
 @Service
 public class ScheduleAttachmentService {
     private static final int MB = 1024 * 1024;
+    // UUIDs are ASCII. Older installations may use different collations for the two tables.
     private static final String ACCESS = """
           FROM schedule_attachment a JOIN schedule s
-            ON s.user_id=a.user_id AND (a.schedule_id=s.id OR a.series_id=s.series_id)
+            ON s.user_id=a.user_id AND (a.schedule_id=s.id OR cast(a.series_id as binary(36))=cast(s.series_id as binary(36)))
           WHERE s.id=? AND s.user_id=? AND s.deleted_at IS NULL
           """;
     private final ScheduleService schedules;
@@ -40,6 +41,40 @@ public class ScheduleAttachmentService {
         if (files.isEmpty() || files.size() > 5 || files.stream().mapToLong(MultipartFile::getSize).sum() > 10L * MB)
             throw new BusinessException(400, "最多选择 5 个文件，合计不超过 10 MB");
         var schedule = schedules.createSchedule(userId, form);
+        store(userId, schedule.get("id"), schedule.get("seriesId"), files);
+        return schedule;
+    }
+
+    // Different occurrences share one quota. Serialize changes for the owner, then lock the live schedule.
+    private String lockSchedule(long userId, long scheduleId) {
+        jdbc.queryForList("select id from `user` where id=? for update", Long.class, userId);
+        return jdbc.query("select series_id from schedule where id=? and user_id=? and deleted_at is null for update",
+                rs -> {
+                    if (!rs.next()) throw new BusinessException(404, "日程不存在");
+                    return rs.getString(1);
+                }, scheduleId, userId);
+    }
+
+    @Transactional
+    public List<Info> append(long userId, long scheduleId, List<MultipartFile> files) {
+        String seriesId = lockSchedule(userId, scheduleId);
+        var current = list(userId, scheduleId);
+        if (files.isEmpty() || current.size() + files.size() > 5 ||
+                current.stream().mapToLong(Info::size).sum() + files.stream().mapToLong(MultipartFile::getSize).sum() > 10L * MB)
+            throw new BusinessException(400, "最多 5 个附件，合计不超过 10 MB");
+        store(userId, scheduleId, seriesId, files);
+        return list(userId, scheduleId);
+    }
+
+    @Transactional
+    public void remove(long userId, long scheduleId, long fileId) {
+        String seriesId = lockSchedule(userId, scheduleId);
+        int count = jdbc.update("delete from schedule_attachment where id=? and user_id=? and (schedule_id=? or series_id=?)",
+                fileId, userId, scheduleId, seriesId);
+        if (count == 0) throw new BusinessException(404, "附件不存在");
+    }
+
+    private void store(long userId, Object scheduleId, Object seriesId, List<MultipartFile> files) {
         for (var file : files) {
             String name = file.getOriginalFilename();
             if (name == null || name.isBlank() || name.length() > 200 || name.contains("/") || name.indexOf(92) >= 0
@@ -51,12 +86,11 @@ public class ScheduleAttachmentService {
                 byte[] bytes = file.getBytes();
                 String mime = validate(name, bytes);
                 jdbc.update("INSERT INTO schedule_attachment(user_id,schedule_id,series_id,filename,mime_type,size_bytes,file_data) VALUES (?,?,?,?,?,?,?)",
-                        userId, schedule.get("id"), schedule.get("seriesId"), name, mime, bytes.length, bytes);
+                        userId, scheduleId, seriesId, name, mime, bytes.length, bytes);
             } catch (IOException ex) {
                 throw new BusinessException(400, "无法读取附件，请检查文件格式");
             }
         }
-        return schedule;
     }
 
     public List<Info> list(long userId, long scheduleId) {

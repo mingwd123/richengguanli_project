@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import PullRefresh from '@/components/PullRefresh.vue'
+import { useToast } from '@/stores/toast'
+import { useRoute, useRouter } from 'vue-router'
+import ScheduleEditPage from './ScheduleEditPage.vue'
+import AppToast from '@/components/AppToast.vue'
 import CatHouse from '@web/components/CatHouse.vue'
 import { catProfile, petCat, occasion } from '@web/utils/companion'
 import PlanningAssistant from '@web/components/PlanningAssistant.vue'
@@ -13,6 +18,33 @@ import StateBlock from '@/components/StateBlock.vue'
 import type { FatigueSurveyToday, TodayOverview, UpcomingOverview, UserProfile } from '@web/types'
 import { dateKeyInTimezone, formatTime, primaryTime, setDisplayTimezone } from '@web/utils/helpers'
 
+const createPanel=ref<HTMLDialogElement>()
+const creating=ref(false)
+function create(){
+  creating.value=true
+  createPanel.value?.showModal()
+}
+function closeCreate(saved:boolean){
+  createPanel.value?.close()
+  creating.value=false
+  if(saved)void load()
+}
+const route=useRoute(), router=useRouter()
+const toast=useToast()
+const companion=ref<InstanceType<typeof DayCompanion>>()
+watch([companion,()=>route.query.focus],async ([panel,id])=>{
+  if(!panel||typeof id!=='string'||!/^\d+$/.test(id))return
+  const team=route.query.focusKind==='team_task'
+  await router.replace({path:'/',query:{...route.query,focus:undefined,focusKind:undefined}})
+  const task=await auth.authedRequest<{title:string;status:string;assignStatus?:string}>((team?'/team-tasks/':'/schedules/')+id).catch(()=>null)
+  if(companion.value!==panel)return
+  if(!task || (team ? !['active','unassigned'].includes(task.status)||task.assignStatus!=='accepted' : task.status!=='pending')){
+    toast.error('未能开启专注，请检查网络或任务状态')
+    return
+  }
+  if(!panel.focusOn(task.title,{kind:team?'team_task':'schedule',id:Number(id)}))
+    toast.error('请先结束正在进行的专注或休息')
+},{flush:'post'})
 const catName = computed(()=>catProfile.value.name)
 const auth = useAuthStore()
 const loading = ref(true)
@@ -141,6 +173,7 @@ function timeOf(item: any) {
 
 <template>
   <div class="page today">
+    <PullRefresh :refresh="load" :disabled="loading || creating"/>
     <header class="page-header">
       <div class="hello">
         <h1>{{ greeting }}{{ profile?.nickname ? '，' + profile.nickname : '' }}</h1>
@@ -151,6 +184,10 @@ function timeOf(item: any) {
         <span v-if="unread.count" class="tab-badge">{{ unread.count > 99 ? '99+' : unread.count }}</span>
       </router-link>
     </header>
+    <dialog ref="createPanel" class="bottom-dialog" aria-label="快速创建日程" @cancel.prevent="closeCreate(false)">
+      <ScheduleEditPage v-if="creating" editor-id="new" :selected-date="overview?.date" @close="closeCreate"/>
+      <AppToast/>
+    </dialog>
     <StateBlock v-if="loading" kind="loading" />
     <StateBlock v-else-if="error" kind="error" :detail="error" @retry="load" />
     <template v-else-if="overview">
@@ -174,11 +211,12 @@ function timeOf(item: any) {
         </div>
       </section>
       <PlanningAssistant :request="auth.authedRequest" :tired="(mood.score??0)>=70" @updated="load"/>
-      <router-link class="next" :to="next?.to || '/schedules/new'">
-        <b>{{ next ? next.active ? '进行中' : '下一项' : '暂无安排' }}</b>
-        <span>{{ next ? (Number.isFinite(next.start) ? clock.format(next.start)+'　' : '') + next.title : '新建日程' }}</span>›
+      <router-link v-if="next" class="next" :to="next.to">
+        <b>{{ next.active ? '进行中' : '下一项' }}</b>
+        <span>{{ (Number.isFinite(next.start) ? clock.format(next.start)+'　' : '') + next.title }}</span>›
       </router-link>
-      <DayCompanion v-if="profile && overview.date" :key="profile.id + '/' + overview.date"
+      <button v-else class="next" @click="create"><b>暂无安排</b><span>新建日程</span>›</button>
+      <DayCompanion ref="companion" v-if="profile && overview.date" :key="profile.id + '/' + overview.date"
         :user="profile.id" :zone="zone || 'Asia/Shanghai'" :date="overview.date" :hour="hour"
         :rows="rows" :mood="mood" :profile="survey?.profile"/>
       <span v-if="overview?.fatigue?.recoveryCount" class="recovery-badge">恢复 {{ overview.fatigue.recoveryCount }} 次 · 估算缓解 {{ overview.fatigue.reliefScore }} 分</span>
@@ -186,7 +224,7 @@ function timeOf(item: any) {
       <div class="heading">
         <h2>今日安排</h2>
         <span v-if="rows.length">{{ rows.filter(row => row.done).length }} / {{ rows.length }}</span>
-        <router-link to="/schedules/new">＋ 新建</router-link>
+        <button class="new" @click="create">＋ 新建</button>
       </div>
       <div v-if="rows.length" class="timeline">
         <router-link v-for="row in rows" :key="row.to" :to="row.to" :class="{team:row.team,finished:row.done}">
@@ -236,6 +274,9 @@ function timeOf(item: any) {
 </template>
 
 <style scoped>
+button.next,.new {border:0;text-align:left;color:var(--text)}
+.new {margin-left:auto;background:none;color:var(--brand-strong);font-weight:600;font-size:15px;min-height:44px}
+
 .today {max-width:720px;margin:auto;gap:12px;min-height:100%;background:linear-gradient(var(--mist),transparent 340px)}
 .today a {text-decoration:none;color:inherit}
 .hello,.next span,.timeline div {min-width:0}

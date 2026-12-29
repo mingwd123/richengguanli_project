@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PullRefresh from '@/components/PullRefresh.vue'
 import { onMounted, ref } from 'vue'
 import PlanTimeline from '@/components/PlanTimeline.vue'
 import CommunityPage from '@web/views/CommunityPage.vue'
@@ -17,18 +18,24 @@ async function load() {
   catch (e) { error.value = e instanceof Error ? e.message : '无法加载个人资料' }
   finally { loading.value = false }
 }
+const feed=ref<InstanceType<typeof CommunityPage>>()
+async function refreshFeed(){
+  if(error.value)await load()
+  else await feed.value?.refreshCurrent()
+}
 onMounted(load)
 </script>
 
 <template>
   <div class="page planner mobile-community">
+    <PullRefresh :refresh="refreshFeed" :disabled="loading || feed?.composing"/>
     <header class="page-header">
       <h1>社区</h1>
       <RouterLink to="/notifications">通知中心 ›</RouterLink>
     </header>
     <StateBlock v-if="loading" kind="loading" />
     <StateBlock v-else-if="error" kind="error" :detail="error" @retry="load" />
-    <CommunityPage v-else>
+    <CommunityPage ref="feed" v-else>
       <template #timeline="{items}"><PlanTimeline :items="items" /></template>
     </CommunityPage>
   </div>

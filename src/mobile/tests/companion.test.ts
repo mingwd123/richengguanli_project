@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { FatigueProfile, NotificationPreference } from '@web/types'
-import { allowReminder, clockText, minute, newDay, pause, remaining, settle, startBreak, startFocus } from '../src/utils/companion'
+import { completedTarget, allowReminder, clockText, minute, newDay, pause, remaining, settle, startBreak, startFocus } from '../src/utils/companion'
 
 const date = '2026-12-27'
 const zone = 'Asia/Shanghai'
@@ -61,4 +61,14 @@ it('遵守免打扰边界和服务端疲劳开关，偏好未知时不打扰', (
   expect(allowReminder(profile,{...prefs,fatigueAlertEnabled:false},'12:00',date)).toBe(false)
   expect(allowReminder(profile,{...prefs,quietEndTime:'22:00'},'12:00',date)).toBe(false)
   expect(allowReminder(profile,{...prefs,quietStartTime:'06:00'},'06:30',date)).toBe(false)
+})
+
+it('credits the full task round once when the user leaves home',()=>{
+  const target={kind:'team_task' as const,id:17}
+  const timer={...startFocus(25,1000),target,startedAt:1000}
+  expect(completedTarget(timer,1000)).toBeUndefined()
+  expect(completedTarget({...timer,until:0},timer.until)).toBeUndefined()
+  expect(completedTarget(timer,timer.until)).toEqual({target,round:{startedAt:1000,minutes:25}})
+  expect(completedTarget({...timer,reported:true},timer.until)).toBeUndefined()
+  expect(completedTarget(startFocus(25,1000),timer.until)).toBeUndefined()
 })

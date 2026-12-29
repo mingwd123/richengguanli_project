@@ -1,3 +1,4 @@
+import { useExecutionRetry } from '@web/utils/execution'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { connectCat } from '@web/utils/companion'
@@ -23,6 +24,8 @@ export const useAuthStore = defineStore('mobile-auth', () => {
   const accessToken = ref('')
   /** 启动会话恢复是否已完成（路由守卫等待该标志）。 */
   const ready = ref(false)
+  const executionOwner = ref(0)
+  useExecutionRetry(()=>executionOwner.value,authedRequest)
 
   async function applyTokens(tokens: AuthTokens) {
     accessToken.value = tokens.accessToken
@@ -30,11 +33,13 @@ export const useAuthStore = defineStore('mobile-auth', () => {
   }
 
   async function login(payload: LoginForm) {
+    executionOwner.value=0
     await applyTokens(await loginAccount(payload))
     await push.syncDeviceRegistration()
   }
 
   async function register(payload: RegisterPayload) {
+    executionOwner.value=0
     await applyTokens(await registerAccount(payload))
     await push.syncDeviceRegistration()
   }
@@ -61,6 +66,7 @@ export const useAuthStore = defineStore('mobile-auth', () => {
         return true
       } catch {
         await tokenStorage.clear()
+        executionOwner.value=0
         accessToken.value = ''
         void connectCat(0,authedRequest)
         return false
@@ -81,6 +87,7 @@ export const useAuthStore = defineStore('mobile-auth', () => {
   async function logout() {
     // 先注销推送设备，避免退出后继续收到本账号推送
     await push.unregisterDevice()
+    executionOwner.value=0
     accessToken.value = ''
     void connectCat(0,authedRequest)
     await tokenStorage.clear()
@@ -92,17 +99,25 @@ export const useAuthStore = defineStore('mobile-auth', () => {
    * 登录/注册等认证接口不经过本封装（凭据错误同样返回 401，不能触发刷新）。
    */
   async function authedRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+    async function send(){
+      const token=accessToken.value
+      const result=await apiRequest<T>(path, options, token)
+      if(path==='/user/profile' && token && token===accessToken.value)
+        executionOwner.value=Number((result as {id:number}).id)
+      return result
+    }
     try {
-      return await apiRequest<T>(path, options, accessToken.value)
+      return await send()
     } catch (error: any) {
       if (error?.code !== 401) throw error
       if (!(await refresh())) throw error
-      return apiRequest<T>(path, options, accessToken.value)
+      return send()
     }
   }
 
   return {
     accessToken,
+    executionOwner,
     ready,
     login,
     register,

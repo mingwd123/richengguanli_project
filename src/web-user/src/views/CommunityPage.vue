@@ -96,6 +96,14 @@ watch([draftKey,()=>community.enabled,()=>route.query.diary],([key,enabled,fromD
     void router.replace('/community')
   }
 },{immediate:true})
+const refreshVersion=ref(0)
+async function refreshCurrent(){
+  if(composing.value || loading.value)return
+  if(!community.enabled){await community.refresh();return}
+  if(['imports','blocks','appeals'].includes(view.value))refreshVersion.value++
+  else await load(page.value)
+}
+defineExpose({refreshCurrent,composing})
 onMounted(() => { if (!community.loading) void community.refresh() })
 </script>
 
@@ -145,8 +153,8 @@ onMounted(() => { if (!community.loading) void community.refresh() })
             <button type="submit"><Search :size="16" /> 搜索</button>
           </form>
         </section>
-        <CommunityHistory v-if="view === 'blocks' || view === 'imports'" :key="view" :kind="view" />
-        <CommunityAppeals v-else-if="view === 'appeals'" :key="app.profile?.id" />
+        <CommunityHistory v-if="view === 'blocks' || view === 'imports'" :key="view+refreshVersion" :kind="view" />
+        <CommunityAppeals v-else-if="view === 'appeals'" :key="app.profile?.id+'/'+refreshVersion" />
         <section v-else-if="loading" class="community-card" role="status">正在加载…</section>
         <section v-else-if="error" class="community-card">
           <p role="alert">{{ error }}</p><button @click="load(page)">重试</button>
