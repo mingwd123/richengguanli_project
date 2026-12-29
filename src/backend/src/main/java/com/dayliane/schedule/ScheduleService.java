@@ -334,7 +334,7 @@ public class ScheduleService {
             Instant quickEnd = LocalDate.now(zone).plusDays(1).atStartOfDay(zone).toInstant();
             where.append(" and status='pending' and ((time_type='deadline_task' and (deadline_time is null or deadline_time<:quickNow or (deadline_time>=:quickStart and deadline_time<:quickEnd)))")
                     .append(" or (time_type='point_event' and (start_time is null or start_time<:quickNow or (start_time>=:quickStart and start_time<:quickEnd)))")
-                    .append(" or (time_type='duration_task' and (start_time is null or end_time<:quickNow or (start_time>=:quickStart and start_time<:quickEnd))))");
+                    .append(" or (time_type='duration_task' and (start_time is null or start_time<:quickEnd)))");
             p.addValue("quickNow", Timestamp.from(quickNow));
             p.addValue("quickStart", Timestamp.from(quickStart));
             p.addValue("quickEnd", Timestamp.from(quickEnd));
@@ -516,7 +516,11 @@ public class ScheduleService {
         if (rangeStart == null && rangeEnd == null) return false;
         if (rangeStart == null) rangeStart = rangeEnd;
         if (rangeEnd == null) rangeEnd = rangeStart;
-        return !rangeEnd.isBefore(startInclusive) && rangeStart.isBefore(endExclusive);
+        // A timed interval ending at midnight occupies no time on the next day.
+        // A point event or deadline exactly at that midnight belongs to the new day.
+        boolean interval = rangeEnd.isAfter(rangeStart);
+        return (startInclusive == null || (interval ? rangeEnd.isAfter(startInclusive) : !rangeEnd.isBefore(startInclusive)))
+                && (endExclusive == null || rangeStart.isBefore(endExclusive));
     }
 
     private static Comparator<Map<String, Object>> manualComparator(ZoneId zone, Map<Long, Integer> groupOrder) {
@@ -1861,15 +1865,9 @@ public class ScheduleService {
     }
 
     private static boolean matchesDateRange(Map<String, Object> item, LocalDate from, LocalDate to, ZoneId zone) {
-        Instant rangeStart = dateRangeStart(item);
-        Instant rangeEnd = dateRangeEnd(item);
-        if (rangeStart == null && rangeEnd == null) return false;
-        if (rangeStart == null) rangeStart = rangeEnd;
-        if (rangeEnd == null) rangeEnd = rangeStart;
         Instant fromInstant = from == null ? null : from.atStartOfDay(zone).toInstant();
         Instant toExclusive = to == null ? null : to.plusDays(1).atStartOfDay(zone).toInstant();
-        return (fromInstant == null || !rangeEnd.isBefore(fromInstant))
-                && (toExclusive == null || rangeStart.isBefore(toExclusive));
+        return overlapsRange(item, fromInstant, toExclusive);
     }
 
     private static Instant dateRangeStart(Map<String, Object> item) {
@@ -2065,7 +2063,8 @@ public class ScheduleService {
         if (isOverdueOrMissed(item)) return "overdue";
         LocalDate date = effective.atZone(zone).toLocalDate();
         LocalDate today = LocalDate.now(zone);
-        if (date.equals(today)) return "today";
+        if (date.equals(today) || ("pending".equals(item.get("status")) && "duration_task".equals(item.get("timeType"))
+                && date.isBefore(today) && overlapsDay(item, today, zone))) return "today";
         if (date.equals(today.plusDays(1))) return "tomorrow";
         LocalDate weekEnd = today.plusDays(7L - today.getDayOfWeek().getValue());
         return !date.isAfter(weekEnd) ? "this_week" : "future";

@@ -1,4 +1,15 @@
 import type { MyTask, PageResult } from '@web/types'
+import { dateKeyInTimezone } from '@web/utils/helpers'
+
+export function spanLabel(start: string, end: string, selected: string, clock: Intl.DateTimeFormat) {
+  const zone = clock.resolvedOptions().timeZone
+  const first = dateKeyInTimezone(start, zone)
+  const last = dateKeyInTimezone(end, zone)
+  if (!first || !last || first === last) return
+  const label = (date: string, time: string) =>
+    (date.slice(0,4) === selected.slice(0,4) ? date.slice(5) : date) + ' ' + clock.format(new Date(time))
+  return {continued: first < selected, range: label(first, start) + ' 至 ' + label(last, end)}
+}
 
 // Work with calendar dates in UTC so DST and the device timezone cannot shift a day.
 export function shiftDay(date: string, delta: number) {

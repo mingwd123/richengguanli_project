@@ -2,7 +2,7 @@
 import PullRefresh from '@/components/PullRefresh.vue'
 import { useCatStore } from '@/stores/cat'
 import { computed, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
-import { collectPages, shiftDay, weekOf } from '@/utils/planner'
+import { collectPages, shiftDay, spanLabel, weekOf } from '@/utils/planner'
 import SwipeEntry from '@/components/SwipeEntry.vue'
 import ScheduleEditPage from './ScheduleEditPage.vue'
 import AppToast from '@/components/AppToast.vue'
@@ -324,6 +324,9 @@ const clock = computed(() => new Intl.DateTimeFormat('zh-CN', {
 function start(item: Schedule) {
   return Date.parse(item.startTime || item.deadlineTime || item.endTime) || Infinity
 }
+const spans = computed(() => new Map(items.value.map(item => [
+  item.id, item.startTime && item.endTime ? spanLabel(item.startTime, item.endTime, date.value, clock.value) : undefined
+])))
 const sortedItems = computed(() => [...items.value].sort((a,b) => Number(pins.value.includes(b.id))-Number(pins.value.includes(a.id)) || start(a) - start(b)))
 const nowIndex = computed(() => {
   if (date.value !== today.value) return -1
@@ -389,14 +392,15 @@ function countdownOf(item: Schedule) {
       <template v-for="(item,index) in sortedItems" :key="item.id + '-' + item.occurrenceDate">
         <div v-if="index === nowIndex" class="now">{{ clock.format(now) }} 现在</div>
         <article @click.capture="sheetOpen && $event.stopPropagation()" v-bind="bindLongPress(item)" :style="{'--tone':tone(item)}" @contextmenu.prevent="openSheet(item)">
-          <time>{{ isFinite(start(item)) ? clock.format(start(item)) : '全天' }}</time>
+          <time>{{ spans.get(item.id)?.continued ? '延续' : isFinite(start(item)) ? clock.format(start(item)) : '全天' }}</time>
           <SwipeEntry :title="item.title" :pending="item.status==='pending'" :locked="actingId!==null" :progress="item.progressTrackingEnabled" @complete="runAction(item,'complete')" @defer="openEditor(item.id,undefined,true)" @remove="remove(item)">
           <div class="entry card">
             <button class="main" @click="detail(item)">
               <small v-if="pins.includes(item.id)">置顶</small>
               <small>{{ item.groupName || '个人' }} · {{ timeTypeLabel(item.timeType) }}<template v-if="item.rrule"> · {{ describeRrule(item.rrule) }}</template></small>
               <strong :class="{done:item.status !== 'pending'}">{{ item.title }}</strong><span v-if="item.recoveryType" class="recovery-badge">恢复 · {{ item.fatigueLabel }}</span>
-              <small v-if="item.endTime">结束 {{ clock.format(new Date(item.endTime)) }}</small>
+              <small v-if="spans.get(item.id)">{{ spans.get(item.id)?.range }}</small>
+              <small v-else-if="item.endTime">结束 {{ clock.format(new Date(item.endTime)) }}</small>
             </button>
             <div class="tools">
               <small :class="item.status === 'pending' ? (isOverdue(item) ? 'late' : 'countdown-' + urgency(primaryTime(item), item.timeType)) : ''">{{ item.status === 'completed' ? '已完成' : item.status === 'cancelled' ? '已取消' : countdownOf(item) || '待办' }}</small>

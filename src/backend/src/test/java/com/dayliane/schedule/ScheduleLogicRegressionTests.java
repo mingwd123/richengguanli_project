@@ -56,6 +56,38 @@ class ScheduleLogicRegressionTests {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void midnightBelongsToTheNewDayOnlyForPointsAndIntervalsStillRunning() {
+        ZoneId zone = ZoneId.of("Asia/Shanghai");
+        long uid = authService.register("15100000091", "Abc12345", "Night", zone.getId());
+        LocalDate day = LocalDate.now(zone);
+        Instant midnight = day.atStartOfDay(zone).toInstant();
+        Instant tomorrow = day.plusDays(1).atStartOfDay(zone).toInstant();
+        String start = midnight.minusSeconds(3600).toString();
+        scheduleService.createSchedule(uid, Map.of("title","Finished", "timeType","duration_task",
+                "startTime",start, "endTime",midnight.toString()));
+        scheduleService.createSchedule(uid, Map.of("title","Running", "timeType","duration_task",
+                "startTime",start, "endTime",tomorrow.plusSeconds(3600).toString()));
+        scheduleService.createSchedule(uid, Map.of("title","Point", "timeType","point_event", "startTime",midnight.toString()));
+        scheduleService.createSchedule(uid, Map.of("title","Due", "timeType","deadline_task", "deadlineTime",midnight.toString()));
+        scheduleService.createSchedule(uid, Map.of("title","Tomorrow", "timeType","duration_task",
+                "startTime",tomorrow.toString(), "endTime",tomorrow.plusSeconds(3600).toString()));
+
+        var list = scheduleService.listSchedules(uid,1,20,null,null,null,day.toString(),day.toString());
+        assertThat((List<Map<String,Object>>) list.get("list")).extracting(row -> row.get("title"))
+                .containsExactlyInAnyOrder("Running","Point","Due");
+        assertThat(scheduleService.listSchedulesInRange(uid,"pending",midnight,tomorrow))
+                .extracting(row -> row.get("title")).containsExactlyInAnyOrder("Running","Point","Due");
+        var quick = scheduleService.listSchedules(uid,1,20,"pending",null,null,null,null,
+                "time_asc","time",null,null,true);
+        var rows = (List<Map<String,Object>>) quick.get("list");
+        assertThat(rows).extracting(row -> row.get("title"))
+                .containsExactlyInAnyOrder("Running","Point","Due","Finished");
+        assertThat(rows).filteredOn(row -> "Running".equals(row.get("title"))).singleElement()
+                .satisfies(row -> assertThat(row).containsEntry("sectionKey","time:today").containsEntry("isOverdue",false));
+    }
+
+    @Test
     void statusRestorationOnlyResumesTheCurrentFutureReminder() {
         long userId = authService.register("15100000002", "Abc12345", "Reminder User", "Asia/Shanghai");
         long scheduleId = ((Number) scheduleService.createSchedule(userId, Map.of(
