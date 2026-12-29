@@ -31,21 +31,21 @@ public final class Recovery {
         return Map.of("types", TYPES, "decay", DECAY, "limit", LIMIT);
     }
 
-    public record Entry(long id, String source, LocalDate localDate, String type, int minutes, long recordedAt) {}
+    public record Entry(long id, String source, LocalDate localDate, String type, int minutes, long recordedAt, Long occurredAt, String feedback) {}
     static List<Entry> entries(JdbcTemplate db, long user, ZoneId zone, LocalDate from, LocalDate to) {
         List<Entry> rows = db.query("""
-            select id,recovery_type,expected_minutes,completed_at from schedule
+            select id,recovery_type,expected_minutes,completed_at,recovery_feedback from schedule
             where user_id=? and recovery_type is not null and deleted_at is null and status='completed'
             and completed_at>=? and completed_at<?
             """, (rs,i) -> {
                 var instant = rs.getTimestamp("completed_at").toInstant();
                 return new Entry(rs.getLong("id"),"schedule",instant.atZone(zone).toLocalDate(),
-                    rs.getString("recovery_type"),rs.getInt("expected_minutes"),instant.toEpochMilli());
+                    rs.getString("recovery_type"),rs.getInt("expected_minutes"),instant.toEpochMilli(),instant.toEpochMilli(),rs.getString("recovery_feedback"));
             },user,Timestamp.from(from.atStartOfDay(zone).toInstant()),Timestamp.from(to.plusDays(1).atStartOfDay(zone).toInstant()));
         rows.addAll(db.query("""
             select * from fatigue_recovery where user_id=? and deleted_at is null and local_date between ? and ?
             """,(rs,i) -> new Entry(rs.getLong("id"),"manual",rs.getDate("local_date").toLocalDate(),
-                rs.getString("recovery_type"),rs.getInt("minutes"),rs.getTimestamp("created_at").getTime()), user,from,to));
+                rs.getString("recovery_type"),rs.getInt("minutes"),rs.getTimestamp("created_at").getTime(),rs.getObject("occurred_ms",Long.class),rs.getString("recovery_feedback")), user,from,to));
         rows.sort(Comparator.comparingLong(Entry::recordedAt).thenComparing(Entry::source).thenComparingLong(Entry::id));
         return rows;
     }

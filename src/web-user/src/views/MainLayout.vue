@@ -31,6 +31,7 @@ function startNotificationPolling() {
 function handleVisibilityChange() {
   if (document.visibilityState === 'visible') {
     store.pollNotifications()
+    if (store.loggedIn && route.path==='/') void store.loadFatigueDaily()
     // 窗口重新聚焦时刷新功能开关（§7.3），模块被关闭时及时退出对应页面。
     void ticketsStore.loadSettings().then(settings => {
       if (!settings.enabled && route.path.startsWith('/tickets')) {

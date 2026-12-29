@@ -112,7 +112,7 @@ onMounted(load)
       </header>
 
       <PlanningAssistant report :request="store.request" @updated="store.loadAll().then(load)"/>
-      <RecoveryPanel :report="report" :request="store.request" @updated="load"/>
+      <RecoveryPanel :report="report" :request="store.request" @updated="load();store.loadFatigueDaily()"/>
       <div class="report-summary-grid">
         <article class="report-summary-card">
           <span class="report-summary-icon planned"><Gauge :size="18" /></span>

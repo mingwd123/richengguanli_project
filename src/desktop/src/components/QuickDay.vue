@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DynamicSummary from '@web/components/DynamicSummary.vue'
 import { computed, ref, watch } from 'vue'
 import { Coffee, ChevronDown, Play, Plus, Pause, Square } from 'lucide-vue-next'
 import { useAppStore } from '@web/stores/app'
@@ -53,7 +54,8 @@ function add(){
       <div>
         <strong>{{ running ? phase==='break'?'放松一下':'专注时间' : !ready?'今日概览':tired?'给自己留点空档': day.pending?'今天的节奏':'享受一点空闲' }}</strong>
         <button v-if="tracking" class="score" @click="emit('survey')">今日自评 {{ score ?? '去填写' }}　·　预计负荷 {{ daily?.predictedScore ?? '—' }} ›</button>
-        <small v-if="tracking && daily?.recoveryCount">今日恢复 {{ daily.recoveryCount }} 次 · 估算缓解 {{ daily.reliefScore }} 分</small>
+        <DynamicSummary v-if="tracking && daily?.dynamic" :state="daily.dynamic"/>
+        <small v-else-if="tracking && daily?.recoveryCount">今日恢复 {{ daily.recoveryCount }} 次 · 估算缓解 {{ daily.reliefScore }} 分</small>
         <small v-if="ready">已完成 {{ daily?.completedCount ?? '—' }} 项 · 待办 {{ day.pending }} 项<span v-if="day.minutes"> · 约 {{ day.minutes }} 分钟</span></small>
         <button v-if="tracking" class="history" :aria-expanded="expanded" @click="expanded=!expanded">负荷与趋势 <ChevronDown :size="13"/></button>
       </div>

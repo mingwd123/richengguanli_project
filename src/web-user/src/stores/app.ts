@@ -27,7 +27,7 @@ import {
   isValidPassword,
   normalizeEmail,
 } from '../utils/auth'
-import { toSchedulePayload, toApiTimePayload, normalizeTimelineItem, buildMonthDays, dateKeyInTimezone, primaryTime, setDisplayTimezone } from '../utils/helpers'
+import { toSchedulePayload, toApiTimePayload, normalizeTimelineItem, buildMonthDays, dateKeyInTimezone, primaryTime, setDisplayTimezone, getDisplayTimezone } from '../utils/helpers'
 import { clearRememberedLogin, readRememberedLogin, saveRememberedLogin } from '../utils/rememberedLogin'
 import { buildTimelineStats, isTimelineItemOpen } from '../utils/timeline'
 
@@ -503,7 +503,7 @@ export const useAppStore = defineStore('app', () => {
       notificationPreferences.value = preferences
       fatigueProfile.value = fatigueProfileData
       fatigueSurveyToday.value = fatigueSurveyData
-      fatigueDaily.value = fatigueSurveyData.daily || todayData.fatigue || null
+      fatigueDaily.value = fatigueSurveyData.isBackfill ? todayData.fatigue || null : fatigueSurveyData.daily || todayData.fatigue || null
       taskGroups.value = (groupPage.list || []).sort((a, b) => a.sortOrder - b.sortOrder)
       if (!scheduleForm.groupId && taskGroups.value[0]) scheduleForm.groupId = String(taskGroups.value[0].id)
       today.value = todayData; upcomingSeven.value = upcomingData
@@ -607,7 +607,9 @@ export const useAppStore = defineStore('app', () => {
   async function loadFatigueSurveyToday(date?: string) {
     try {
       fatigueSurveyToday.value = await request<FatigueSurveyToday>(`/fatigue/survey/today${date ? `?date=${encodeURIComponent(date)}` : ''}`)
-      fatigueDaily.value = fatigueSurveyToday.value.daily
+      if (fatigueSurveyToday.value.localDate === dateKeyInTimezone(Date.now(), profile.value?.timezone || getDisplayTimezone())) {
+        fatigueDaily.value = fatigueSurveyToday.value.daily
+      }
       fatigueProfile.value = fatigueSurveyToday.value.profile
       const comparison = fatigueSurveyToday.value.comparison
       fatigueSurveyComparison.value = comparison && 'predictedScore' in comparison ? comparison as FatigueSurveyComparison : null
@@ -618,7 +620,9 @@ export const useAppStore = defineStore('app', () => {
   async function submitFatigueSurvey(payload: { localDate?: string; score: number; externalFactorLevel?: number; externalFactorTags?: string[] }) {
     try {
       const result = await request<{ daily: FatigueDailySummary; profile: FatigueProfile; comparison: FatigueSurveyComparison }>('/fatigue/surveys', { method: 'POST', body: JSON.stringify(payload) })
-      fatigueDaily.value = result.daily
+      if (result.daily.localDate === dateKeyInTimezone(Date.now(), profile.value?.timezone || getDisplayTimezone())) {
+        fatigueDaily.value = result.daily
+      }
       fatigueProfile.value = result.profile
       fatigueSurveyComparison.value = result.comparison
       await loadFatigueSurveyToday(payload.localDate)

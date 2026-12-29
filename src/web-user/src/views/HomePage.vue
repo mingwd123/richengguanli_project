@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DynamicSummary from '../components/DynamicSummary.vue'
 import CatHouse from '../components/CatHouse.vue'
 import { todayPose } from '../utils/companion'
 import PlanningAssistant from '../components/PlanningAssistant.vue'
@@ -52,7 +53,7 @@ const TIMELINE_LIMIT = 12
 
 const fatigueSummary = computed(() => store.fatigueDaily)
 const fatigueSurveyPending = computed(() => Boolean(store.fatigueSurveyToday?.pending))
-const fatigueNeedsAlertAction = computed(() => Number(fatigueSummary.value?.predictedScore || 0) >= 70 || Number(fatigueSummary.value?.actualLoadScore || 0) >= 70)
+const fatigueNeedsAlertAction = computed(() => Number(fatigueSummary.value?.predictedScore || 0) >= 70 || Number(fatigueSummary.value?.dynamicScore ?? fatigueSummary.value?.actualLoadScore ?? 0) >= 70)
 // 统一口径：上限 = 100 分，"占上限百分比"即分数本身；点值只在需要时按当日容量折算成分。
 const predictedPercent = computed(() => Math.min(100, Math.max(0, Math.round(Number(fatigueSummary.value?.predictedScore || 0)))))
 const completedScoreValue = computed(() => Math.round(Number(fatigueSummary.value?.actualLoadScore || 0)))
@@ -400,7 +401,7 @@ function openFatigueSurvey() {
 }
 
 async function suppressFatigueAlerts() {
-  await store.suppressFatigueAlertsToday(fatigueSummary.value?.level)
+  await store.suppressFatigueAlertsToday()
 }
 
 async function applyScheduleView(mode: ScheduleViewMode) {
@@ -466,7 +467,8 @@ function openSchedules() {
     <section class="home-fatigue-strip" :class="{ pending: fatigueSurveyPending }">
       <span class="home-fatigue-icon"><BatteryMedium :size="18" /></span>
       <div class="home-fatigue-copy">
-        <span class="recovery-badge" v-if="fatigueSummary?.recoveryCount">今日恢复 {{ fatigueSummary.recoveryCount }} 次 · 估算缓解 {{ fatigueSummary.reliefScore }} 分</span>
+        <DynamicSummary v-if="fatigueSummary?.dynamic" :state="fatigueSummary.dynamic"/>
+        <span class="recovery-badge" v-else-if="fatigueSummary?.recoveryCount">今日恢复 {{ fatigueSummary.recoveryCount }} 次 · 估算缓解 {{ fatigueSummary.reliefScore }} 分</span>
         <strong>{{ fatigueSurveyPending ? '今天的实际疲劳还没有记录' : '个人日程负荷摘要' }}</strong>
         <span v-if="fatigueSurveyPending">完成一项个人日程后，记录你的真实感受可以帮助模型逐步校准。</span>
         <span v-else>预计 {{ fatigueSummary?.predictedScore ?? 0 }} 分（占上限 {{ predictedPercent }}%）· 个人完成 {{ completedScoreValue }} 分<template v-if="fatigueSummary?.trackingEnabled"> · 团队完成 {{ loadToScore(fatigueSummary?.teamCompletedLoad) }} 分 · 合计 {{ loadToScore(fatigueSummary?.totalCompletedLoad) }} 分</template> · {{ fatigueSummary?.modelStage === 'default' ? '默认模型' : fatigueSummary?.modelStage || '校准中' }}</span>
@@ -478,7 +480,7 @@ function openSchedules() {
     </section>
 
     <CatHouse v-if="store.profile" :uid="store.profile.id" :request="store.request" :zone="store.profile.timezone||getDisplayTimezone()" :pose="todayPose(fatigueSummary,dateKeyInTimezone(nowTs,store.profile.timezone||getDisplayTimezone()))"/>
-    <PlanningAssistant :request="store.request" :tired="predictedPercent>=70" @updated="store.loadAll()"/>
+    <PlanningAssistant :request="store.request" :tired="(fatigueSummary?.dynamicScore ?? predictedPercent)>=70" @updated="store.loadAll()"/>
     <details style="grid-column:1/-1;margin-bottom:16px"><summary style="cursor:pointer;color:var(--ui-muted);margin-bottom:10px">今日文字建议与两周负荷分析</summary>
     <section :class="['ai-plan-section', { empty: !aiPlan, loading: aiLoadingPlan }]" @click="!aiPlan && loadAiPlan()">
       <span class="ai-plan-icon"><Sparkles :size="20" /></span>

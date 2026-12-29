@@ -13,15 +13,16 @@ export function todayMood(day?: TodayOverview | null, response?: FatigueSurveyTo
     profile?.fatigueTrackingEnabled !== false && profile?.featureEnabled !== false
   const canRecord = enabled && !!profile && !!profile.surveyEnabled && profile.surveysFeatureEnabled !== false
   const current = response && !response.isBackfill && response.localDate === day?.date
-  const value = current && enabled ? response.survey?.score : undefined
+  const dynamic = enabled && f?.dynamic && f.localDate===day?.date ? f.dynamic : undefined
+  const value = dynamic ? dynamic.rating ?? undefined : current && enabled ? response.survey?.score : undefined
   const rated = typeof value === 'number' && Number.isFinite(value)
   const prediction = enabled && Number.isFinite(f?.predictedScore) ? f?.predictedScore : undefined
   const level = prediction == null ? -1 : levels.indexOf(f!.level)
-  const pose = rated ? surveyPose(value) : level
+  const pose = dynamic ? surveyPose(dynamic.score) : rated ? surveyPose(value) : level
   const advice = ['留一点时间，做喜欢的事', '按自己的节奏慢慢来', '下一项之前，歇一会儿吧', '看看哪些安排可以稍后再做', '先休息一下，再看看日程']
-  return { enabled, canRecord, rated, prediction, pose, score: rated ? value : prediction,
+  return { enabled, canRecord, rated, rating:value, dynamic, prediction, pose, score: dynamic?.score ?? (rated ? value : prediction),
     label: ['轻松','充实','有点累','很累','该休息了'][pose] ?? '你好呀',
-    tip: rated && level >= 3 && pose < 2 ? '今天安排较多，记得留白' : advice[pose] ?? '今天也按自己的节奏来' }
+    tip: dynamic && dynamic.lastAt==null ? "从第一项活动开始记录" : (dynamic || rated) && level >= 3 && pose < 2 ? '今天安排较多，记得留白' : advice[pose] ?? '今天也按自己的节奏来' }
 }
 
 export function agenda(day: TodayOverview, now: number) {

@@ -5,7 +5,7 @@ import { Sparkles, X, ArrowRight, Pin, CalendarClock, MessageCircle, ChartNoAxes
 type Move = { delta:number; id:number; title:string; from:string; to:string; end:string; reason:string }
 type Plan = {
   source:'ai'|'local'|'empty'|'intent'|'error'; error?:string; model?:string; summary?:string; analyzed?:number
-  date:string; zone:string; todayLoad:number; capacity:number; score:number|null; predicted:number|null; gap:number; gentle:boolean; token?:string
+  date:string; zone:string; todayLoad:number; capacity:number; score:number|null; dynamicScore?:number|null; predicted:number|null; gap:number; gentle:boolean; token?:string
   moves:Move[]; kept:{title:string;time:string;reason:string}[]
   filter?:{keyword:string;from:string;to:string;maxUrgency:number;target?:string;at?:string}
 }
@@ -200,7 +200,7 @@ defineExpose({open})
                   <strong v-else>本地排程 · 未调用 AI</strong>
                   <p v-if="plan.summary">{{ plan.summary }}</p>
                   <div v-if="plan.source!=='empty'">{{ plan.gentle?'轻松安排':'安排预览' }} · {{ plan.moves.length }} 项可调整</div>
-                  <small v-if="plan.predicted!=null">今日预计 {{ plan.predicted }}<template v-if="plan.moves.length && projected!==null"> → {{ projected }}</template> 分 · {{ plan.score!=null?'自评 '+plan.score+' 分':'尚未自评' }}</small>
+                  <small v-if="plan.predicted!=null">今日预计 {{ plan.predicted }}<template v-if="plan.moves.length && projected!==null"> → {{ projected }}</template> 分 · {{ plan.score!=null?'自评 '+plan.score+' 分':'尚未自评' }}<template v-if="plan.dynamicScore!=null"> · 动态 {{plan.dynamicScore}} 分</template></small>
                   <small>间隔至少 {{ plan.gap }} 分钟 · {{ plan.zone }}</small>
                   <small v-if="plan.filter">匹配 {{ plan.filter.from }} 至 {{ plan.filter.to }} · {{ plan.filter.keyword||'全部事项' }} · 紧急度 ≤ {{ plan.filter.maxUrgency }}</small>
                 </div>

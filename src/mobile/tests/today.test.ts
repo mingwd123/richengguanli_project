@@ -17,6 +17,11 @@ describe('今日猫咪', () => {
     }
     expect(todayMood(null)).toMatchObject({ score:undefined, pose:-1 })
   })
+  it('动态疲劳为零时仍保留真实自评和预计负荷',()=>{
+    const overview=day(90,'high')
+    Object.assign(overview.fatigue!,{localDate:overview.date,dynamic:{score:0,rating:12}})
+    expect(todayMood(overview,survey(12))).toMatchObject({score:0,rating:12,pose:0,rated:true,prediction:90})
+  })
   it('自评优先且独立于预测分数', () => {
     for (const [score, pose] of [[0,0],[12,0],[13,1],[37,1],[38,2],[62,2],[63,3],[87,3],[88,4],[100,4]]) {
       expect(todayMood(day(90,'high'),survey(score))).toMatchObject({ score, pose, prediction:90, rated:true })

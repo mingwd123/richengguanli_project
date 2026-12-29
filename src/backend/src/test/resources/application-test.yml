@@ -20,6 +20,7 @@ spring:
         - classpath:db/migration/V41__community_image_moderation.sql
         - classpath:db/migration/V42__schedule_attachment.sql
         - classpath:db/migration/V46__execution.sql
+        - classpath:db/migration/V47__dynamic_fatigue.sql
 
 app:
   http:

@@ -30,8 +30,8 @@ const now = ref(Date.now())
 const minutes = ref(25)
 const yesterday = ref<number | null>(null)
 const change = computed(() => {
-  if (!props.mood.rated || props.mood.score == null || yesterday.value == null) return ''
-  const diff = props.mood.score - yesterday.value
+  if (!props.mood.rated || props.mood.rating == null || yesterday.value == null) return ''
+  const diff = props.mood.rating - yesterday.value
   return diff ? '比昨天' + (diff > 0 ? '高' : '低') + Math.abs(diff) + ' 分' : '与昨天持平'
 })
 const panel = ref<HTMLDialogElement>()
@@ -102,6 +102,7 @@ const reminder = computed(() => {
     if (!s.focus.until || s.focus.duration - left.value < 25*minute) return ''
     return '这一轮已专注 ' + Math.floor((s.focus.duration - left.value) / minute) + ' 分钟，要不要歇一会儿？'
   }
+  if (props.mood.dynamic) return props.mood.dynamic.score>=70 ? '当前疲劳偏高，先休息一下再继续吧。' : ''
   if (props.mood.pose >= 3) return props.mood.rated ? '你今天感觉很累，先歇一会儿吧。' : '今天安排较满，给自己留点空吧。'
   return ''
 })
@@ -207,8 +208,9 @@ function stop() {
           <dt>团队任务</dt><dd>{{ team.filter(r=>r.done).length }} / {{ team.length }}</dd>
           <dt>本机专注</dt><dd>{{ state.rounds }} 轮 · {{ state.minutes }} 分钟</dd>
           <template v-if="mood.enabled">
+            <template v-if="mood.dynamic"><dt>动态疲劳</dt><dd>{{mood.dynamic.score}} 分 · 已抵扣 {{mood.dynamic.relief}} 分</dd></template>
             <dt>预计负载</dt><dd>{{ mood.prediction ?? '暂无数据' }}</dd>
-            <dt>今日自评</dt><dd>{{ mood.rated ? mood.score : '未记录' }}<small v-if="change">{{ change }}</small></dd>
+            <dt>今日自评</dt><dd>{{ mood.rated ? mood.rating : '未记录' }}<small v-if="change">{{ change }}</small></dd>
           </template>
         </dl>
         <details v-if="pending.length"><summary>剩余 {{ pending.length }} 项</summary>

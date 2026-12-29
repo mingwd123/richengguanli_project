@@ -83,10 +83,11 @@ export function companionPose(rating?:number|null,load?:number|null) {
 
 type Day = {
   localDate:string; featureEnabled?:boolean; trackingEnabled?:boolean
-  survey?:{score?:number;localDate?:string}; predictedScore?:number
+  survey?:{score?:number;localDate?:string}; predictedScore?:number; dynamicScore?:number
 }
 export function todayPose(day:Day|null|undefined,date:string) {
   if(!day || day.localDate!==date || day.featureEnabled===false || day.trackingEnabled===false)return -1
+  if(day.dynamicScore!=null)return companionPose(day.dynamicScore)
   const survey=day.survey
   return companionPose(!survey?.localDate || survey.localDate===date ? survey?.score : undefined, day.predictedScore)
 }

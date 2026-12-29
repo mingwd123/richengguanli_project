@@ -733,8 +733,8 @@ public class ScheduleService {
         if ("completed".equals(status)) {
             Integer level = jdbc.queryForObject("select fatigue_level from schedule where id=? and user_id=?", Integer.class, id, userId);
             int completedLevel = level == null ? 3 : level;
-            jdbc.update("update schedule set status=?, completed_at=utc_timestamp(), completed_fatigue_level=?, completed_fatigue_weight=? where id=? and user_id=?",
-                    status, schedule.get("recoveryType") == null ? completedLevel : null, schedule.get("recoveryType") == null ? fatigueService.currentWeight(userId, completedLevel) : null, id, userId);
+            jdbc.update("update schedule set status=?, completed_at=?, recovery_feedback=null, completed_fatigue_level=?, completed_fatigue_weight=? where id=? and user_id=?",
+                    status, new Timestamp(System.currentTimeMillis()), schedule.get("recoveryType") == null ? completedLevel : null, schedule.get("recoveryType") == null ? fatigueService.currentWeight(userId, completedLevel) : null, id, userId);
         } else if ("pending".equals(status)) {
             jdbc.update("update schedule set status=?, completed_at=null, completed_fatigue_level=null, completed_fatigue_weight=null where id=? and user_id=?", status, id, userId);
         } else {
@@ -807,6 +807,8 @@ public class ScheduleService {
         if (dayDelta.compareTo(PROGRESS_COMPLETE) > 0) throw new BusinessException(400, "daily progress cannot exceed 100");
         BigDecimal load = trackingOn ? progressLoad(dayDelta, weight) : BigDecimal.ZERO;
         saveProgressDaily(userId, scheduleId, progressDate, dayDelta, cumulative, level, weight, load);
+        jdbc.update("insert into fatigue_progress_event(daily_id,occurred_ms,delta,weight) select id,?,?,? from schedule_progress_daily where schedule_id=? and user_id=? and progress_date=?",
+                System.currentTimeMillis(), delta, weight == null ? BigDecimal.ZERO : weight, scheduleId, userId, progressDate);
         jdbc.update("update schedule set progress_percent=? where id=? and user_id=? and deleted_at is null", cumulative, scheduleId, userId);
         LinkedHashSet<LocalDate> touched = new LinkedHashSet<>();
         touched.add(progressDate);
@@ -967,6 +969,8 @@ public class ScheduleService {
         } else {
             saveProgressDaily(userId, scheduleId, target, delta, runningFor(kept, target),
                     level, weight, targetLoad);
+            // Keep the original order for retained progress, trim the newest slices first.
+            correctProgressEvents(userId, scheduleId, target, delta, weight);
         }
         updateProgressCumulative(userId, scheduleId, kept);
         jdbc.update("update schedule set progress_percent=? where id=? and user_id=? and deleted_at is null", total, scheduleId, userId);
@@ -1004,6 +1008,24 @@ public class ScheduleService {
             if (date.equals(row.get("progressDate"))) return decimalValue(row.get("cumulativeProgress"), BigDecimal.ZERO);
         }
         return BigDecimal.ZERO;
+    }
+
+    private void correctProgressEvents(long userId, long scheduleId, LocalDate day, BigDecimal delta, BigDecimal weight) {
+        var daily = jdbc.queryForMap("select id from schedule_progress_daily where schedule_id=? and user_id=? and progress_date=?",
+                scheduleId, userId, day);
+        Object id = daily.get("id");
+        BigDecimal remaining = delta;
+        BigDecimal value = weight == null ? BigDecimal.ZERO : weight;
+        for (var row : jdbc.queryForList("select id,delta from fatigue_progress_event where daily_id=? order by occurred_ms,id", id)) {
+            BigDecimal keep = remaining.min((BigDecimal) row.get("delta"));
+            if (keep.signum() == 0) jdbc.update("delete from fatigue_progress_event where id=?", row.get("id"));
+            else jdbc.update("update fatigue_progress_event set delta=?,weight=? where id=?", keep, value, row.get("id"));
+            remaining = remaining.subtract(keep);
+        }
+        if (remaining.signum() > 0) {
+            jdbc.update("insert into fatigue_progress_event(daily_id,occurred_ms,delta,weight) values(?,?,?,?)",
+                    id, System.currentTimeMillis(), remaining, value);
+        }
     }
 
     private void updateProgressCumulative(long userId, long scheduleId, List<Map<String, Object>> rows) {

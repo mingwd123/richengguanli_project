@@ -23,6 +23,7 @@ import static com.dayliane.ai.AssistantService.*;
 @ActiveProfiles("test")
 @Transactional
 class AssistantTests {
+    @Autowired com.dayliane.fatigue.FatigueService fatigue;
     @Autowired AssistantService assistant;
     @Autowired AiService ai;
     @Autowired CompanionController companion;
@@ -93,6 +94,21 @@ class AssistantTests {
         return db.queryForObject("select start_time from schedule where id=?",java.sql.Timestamp.class,id).toInstant();
     }
     Query overdue(){return new Query("overdue","balanced",null,null,null);}
+
+    @Test void recoveryChangesNextPlanButNotOriginalRatingOrCalendar(){
+        long uid=auth.register("15109099829","Abc12345","Dynamic","Asia/Shanghai");
+        long task=add(uid,"整理",old);
+        fatigue.submitSurvey(uid,Map.of("score",73));
+        assertThat(assistant.preview(uid,overdue(),true)).containsEntry("gentle",true)
+                .containsEntry("dynamicScore",73).containsEntry("score",73);
+        long walk=((Number)schedules.createSchedule(uid,Map.of("title","休息","startTime",Instant.now().toString(),
+                "timeType","point_event","recoveryType","walk_stretch","expectedMinutes",30)).get("id")).longValue();
+        schedules.setScheduleStatus(walk,uid,"completed");
+        assertThat(assistant.preview(uid,overdue(),true)).containsEntry("gentle",false)
+                .containsEntry("dynamicScore",66).containsEntry("score",73).containsEntry("predicted",0);
+        assertThat(start(task)).isEqualTo(old);
+        verifyNoInteractions(transport);
+    }
 
     @Test void previewIsReadOnlyPartialSelectionIsScopedAndReversible(){
         long uid=auth.register("15109099801","Abc12345","P","Asia/Shanghai");

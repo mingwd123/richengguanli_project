@@ -12,6 +12,7 @@ describe('猫猫陪伴',()=>{
   it('跨日、未跟踪和无数据回到中性状态，忽略昨日自评',()=>{
     const day={localDate:date,predictedScore:100,survey:{localDate:'2026-12-27',score:0}}
     expect(todayPose(day,date)).toBe(4)
+    expect(todayPose({...day,dynamicScore:0},date)).toBe(0)
     expect(todayPose(day,'2026-12-29')).toBe(-1)
     expect(todayPose({...day,trackingEnabled:false},date)).toBe(-1)
     expect(todayPose({...day,featureEnabled:false},date)).toBe(-1)

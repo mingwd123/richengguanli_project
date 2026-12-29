@@ -301,7 +301,7 @@ public class TeamTaskService {
         }
 
         Long mirror = schedules.lockActiveTeamScheduleId(taskId, userId);
-        Timestamp completedAt = Timestamp.from(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
+        Timestamp completedAt = new Timestamp(System.currentTimeMillis());
         int updated = jdbc.update("update team_task_assignee set status='completed', completed_at=?, completed_fatigue_level=?, completed_fatigue_weight=?, completed_fatigue_weight_snapshot=?, status_updated_by=?, status_updated_at=utc_timestamp() where id=? and status='accepted' and is_active=true",
                 completedAt, fatigueLevel, mirror == null ? weight : null, mirror == null ? null : weight, userId, a.get("id"));
         if (updated == 0) throw new BusinessException(409, "assignee status has changed");

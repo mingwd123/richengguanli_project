@@ -376,6 +376,7 @@ const quickHistoryLoad = computed(() => (quickScheduleResult.value?.sectionSumma
   .reduce((sum, section) => sum + Number(section.completedLoad || 0), 0))
 
 const fatigueAlertText = computed(() => {
+  if ((store.fatigueDaily?.dynamicScore ?? 0)>=70) return '当前疲劳偏高，建议先休息再继续'
   const level = store.fatigueDaily?.level
   if (level === 'overloaded') return '预计负荷已超过个人承受上限，建议调整今天的个人日程'
   if (level === 'high') return '预计负荷接近上限，可以优先处理高紧急度日程'
@@ -1570,7 +1571,7 @@ onUnmounted(() => {
           <span class="quick-load-track"><i :style="{ width: `${quickLoadPercent}%` }"></i></span>
         </section>
 
-        <PlanningAssistant v-if="showOverview" :request="store.request" :tired="Number(store.fatigueDaily?.predictedScore)>=70" @updated="refreshQuickWorkspace"/>
+        <PlanningAssistant v-if="showOverview" :request="store.request" :tired="Number(store.fatigueDaily?.dynamicScore ?? store.fatigueDaily?.predictedScore)>=70" @updated="refreshQuickWorkspace"/>
         <div v-if="fatigueAlertText && !showOverview" class="quick-load-alert"><AlertTriangle :size="15" /><span>{{ fatigueAlertText }}</span></div>
 
         <section v-if="store.fatigueSurveyToday?.pending" class="quick-survey-banner">

@@ -62,6 +62,12 @@ public class FatigueController {
         return ApiResponse.success(fatigueService.logRecovery(userId(request),body));
     }
 
+    @PutMapping("/recovery/{source}/{id}/feedback")
+    public ApiResponse<Boolean> feedback(HttpServletRequest request,@PathVariable String source,
+            @PathVariable long id,@RequestBody Map<String,Object> body) {
+        return ApiResponse.success(fatigueService.recoveryFeedback(userId(request),source,id,String.valueOf(body.get("feedback"))));
+    }
+
     @DeleteMapping("/recovery/{id}")
     public ApiResponse<Map<String,Object>> remove(HttpServletRequest request,@PathVariable long id) {
         return ApiResponse.success(fatigueService.removeRecovery(userId(request),id));

@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import DynamicSummary from './DynamicSummary.vue'
 import { computed, ref, watch } from 'vue'
 import { Coffee, Plus, Trash2 } from 'lucide-vue-next'
 import { dateKeyInTimezone } from '../utils/helpers'
 import type { FatigueReport } from '../types'
 
-type Entry = {id:number;localDate:string;type:string;minutes:number;source:'schedule'|'manual'}
+type Entry = {id:number;localDate:string;type:string;minutes:number;source:'schedule'|'manual';occurredAt:number|null;feedback?:string}
 type Dictionary = {types:{code:string;label:string;points:number}[];decay:number;limit:number}
 const props = defineProps<{ report:FatigueReport; request:<T>(path:string,options?:RequestInit)=>Promise<T> }>()
 const emit=defineEmits<{updated:[]}>()
@@ -45,6 +46,24 @@ const type=ref('')
 const date=ref(today.value)
 const duration=ref(20)
 const confirmId=ref<number>()
+const time=ref('')
+let requestKey=''
+watch([date,type,duration,time],()=>{requestKey=''})
+const clock=computed(()=>new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:props.report.timezone}))
+async function feedback(entry:Entry,event:Event){
+  if(busy.value)return
+  const control=event.target as HTMLSelectElement
+  busy.value=true
+  error.value=''
+  try{
+    await props.request('/fatigue/recovery/'+entry.source+'/'+entry.id+'/feedback',{method:'PUT',body:JSON.stringify({feedback:control.value})})
+    entry.feedback=control.value
+    emit('updated')
+  }catch(e:any){
+    control.value=entry.feedback||''
+    error.value=e.message||'反馈保存失败'
+  }finally{busy.value=false}
+}
 async function load(){
   busy.value=true
   error.value=''
@@ -66,7 +85,14 @@ async function change(id?:number) {
   error.value=''
   try {
     if(id) await props.request('/fatigue/recovery/'+id,{method:'DELETE'})
-    else await props.request('/fatigue/recovery',{method:'POST',body:JSON.stringify({localDate:date.value,type:type.value,minutes:duration.value})})
+    else {
+      requestKey ||= Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
+      await props.request('/fatigue/recovery',{method:'POST',body:JSON.stringify({
+        localDate:date.value,type:type.value,minutes:duration.value,time:time.value,requestKey
+      })})
+      requestKey=''
+      time.value=''
+    }
     confirmId.value=undefined
     await load()
     emit('updated')
@@ -83,8 +109,10 @@ async function change(id?:number) {
     <div class="metrics">
       <div>本期恢复<strong>{{ count }} 次</strong></div>
       <div>已记录时长<strong>{{ minutes }} 分钟</strong></div>
-      <div>今日估算缓解<strong>{{ relief }} 分</strong></div>
+      <div v-if="report.dynamic">今日估算恢复<strong>{{ report.dynamic.dailyRelief }} 分</strong></div>
+      <div v-else>今日估算缓解<strong>{{ relief }} 分</strong></div>
     </div>
+    <DynamicSummary v-if="report.dynamic" :state="report.dynamic"/>
     <p>{{ compare }}</p>
     <p v-for="note in insights" :key="note">{{ note }}</p>
     <details v-if="count">
@@ -92,10 +120,10 @@ async function change(id?:number) {
       <div v-for="d in range.filter(t=>t.recoveryCount)" :key="d.localDate" class="daily">
         <span>{{ d.localDate.slice(5) }}</span>
         <meter :value="d.recoveryLoad" :max="Math.max(...range.map(t=>t.recoveryLoad || 0))" :aria-label="d.localDate+' 恢复量'"/>
-        <span>{{ d.recoveryCount }} 次 · {{ d.recoveryMinutes }} 分钟 · 约 {{ d.reliefScore }} 分</span>
+        <span>{{ d.recoveryCount }} 次 · {{ d.recoveryMinutes }} 分钟</span>
       </div>
     </details>
-    <p>仅统计完成或补记的活动，估算值不抵扣负荷与自评。</p>
+    <p>恢复只影响动态疲劳，全天预计负荷和自评记录保持不变。</p>
     <div v-if="open" class="log">
       <p v-if="error" role="alert">{{ error }} <button @click="load" :disabled="busy">刷新</button></p>
       <template v-if="dictionary">
@@ -103,12 +131,19 @@ async function change(id?:number) {
           <label>日期<select v-model="date"><option :value="today">今天</option><option :value="yesterday">昨天</option></select></label>
           <label>活动<select v-model="type"><option v-for="t in dictionary.types" :key="t.code" :value="t.code">{{ t.label }}</option></select></label>
           <label>时长（分钟）<input v-model.number="duration" required type="number" min="1" max="1440" /></label>
+          <label>结束时间（可选）<input v-model="time" type="time" /></label>
           <button class="primary" :disabled="busy"><Plus :size="15"/>补记</button>
         </form>
-        <p>当前活动基准值 {{ dictionary.types.find(t=>t.code===type)?.points }} 点。每天第一次按基准值估算，之后每次的计入比例降至上次的 {{ Math.round(dictionary.decay*100) }}%，全天最多 {{dictionary.limit}} 点。超过 60 分钟的小睡按睡眠算，睡眠每天只计分一次。</p>
+        <p>按账号时区填写实际结束时间。留空仅用于统计，不抵扣动态疲劳。已完成的恢复日程会自动计入，无需重复补记。</p>
+        <p>按类型和时长估算，每次按上次比例的 60% 计入，每日最多 25 分。小睡超过 60 分钟按睡眠计算，睡眠每天只计一次。未填时长的日程按 5 分钟估算。</p>
+        <p>恢复感受可选。过去 30 天同类反馈满 3 次后，用于调整之后的恢复估算。</p>
         <p v-if="!entries.length">今天和昨天还没有恢复记录。</p>
         <div v-for="e in entries" :key="e.source+e.id" class="item">
-          <span>{{ e.localDate.slice(5) }} · {{ dictionary.types.find(t=>t.code===e.type)?.label }} {{ e.minutes ? e.minutes+' 分钟':'' }}</span>
+          <span>{{ e.localDate.slice(5) }} {{e.occurredAt!=null?clock.format(e.occurredAt):'仅统计'}} · {{ dictionary.types.find(t=>t.code===e.type)?.label }} {{ e.minutes ? e.minutes+' 分钟':'' }}</span>
+          <select aria-label="恢复感受" :disabled="busy" :value="e.feedback||''" @change="feedback(e,$event)">
+            <option value="">未反馈</option><option value="better">精神好多了</option>
+            <option value="some">有所缓解</option><option value="same">没变化</option><option value="worse">更累了</option>
+          </select>
           <small v-if="e.source==='schedule'">来自日程</small>
           <template v-else-if="confirmId===e.id">
             <button @click="confirmId=undefined">取消</button><button :disabled="busy" @click="change(e.id)">确认删除</button>

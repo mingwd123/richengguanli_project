@@ -88,6 +88,7 @@ public class AssistantService {
         var daily = fatigue.daily(uid);
         boolean tracking = Boolean.TRUE.equals(daily.get("trackingEnabled"));
         int predicted = tracking ? ((Number)daily.get("predictedScore")).intValue() : 0;
+        Integer current = tracking && daily.get("dynamicScore") instanceof Number value ? value.intValue() : null;
         Integer survey = tracking ? db.query("select score from fatigue_survey where user_id=? and local_date=?",
                 (rs,i)->rs.getInt(1),uid,today).stream().findFirst().orElse(null) : null;
         var state = calendar(uid,today,zone,false);
@@ -101,7 +102,7 @@ public class AssistantService {
         else if (local) out.put("source","local");
         else {
             try {
-                advice = prioritize(uid,q,now,begin,stop,scope,state.items,tracking ? predicted : null,survey,load,out);
+                advice = prioritize(uid,q,now,begin,stop,scope,state.items,tracking ? predicted : null,current,load,out);
             } catch (BusinessException ex) {
                 out.put("source","error");
                 out.put("error",AiService.failureNotice(ex));
@@ -111,10 +112,11 @@ public class AssistantService {
             }
         }
         var plan = build(state.items,ZonedDateTime.now(zone),q.mode,q.style,
-                Math.max(predicted,survey == null ? 0 : survey),filter,begin,stop,load,advice);
+                Math.max(predicted,current == null ? 0 : current),filter,begin,stop,load,advice);
         out.put("zone",zone.getId());
         out.put("date",today);
         out.put("score",survey);
+        out.put("dynamicScore",current);
         out.put("predicted",tracking ? predicted : null);
         out.put("todayLoad",load.value(today));
         out.put("capacity",load.capacity());
@@ -131,7 +133,7 @@ public class AssistantService {
     }
 
     private Advice prioritize(long uid,Query q,ZonedDateTime now,LocalTime begin,LocalTime stop,Scope scope,
-                              List<Item> calendar,Integer predicted,Integer survey,Load load,Map<String,Object> out) {
+                              List<Item> calendar,Integer predicted,Integer currentScore,Load load,Map<String,Object> out) {
         // Only per-request ordinals and scheduling attributes leave this process.
         var zone = now.getZone();
         var tasks = scope.candidates().stream()
@@ -156,7 +158,7 @@ public class AssistantService {
         facts.put("window",List.of(begin.toString(),stop.toString()));
         facts.put("days[date,fixedMinutes,loadScoreOrMinusOne]",days);
         facts.put("todayPredicted",predicted);
-        facts.put("fatigueBand",survey==null ? "unknown" : survey>=70 ? "high" : survey>=50 ? "moderate" : "low");
+        facts.put("fatigueBand",currentScore==null ? "unknown" : currentScore>=70 ? "high" : currentScore>=50 ? "moderate" : "low");
         facts.put("count",rows.size());
         facts.put("tasks[id,original,minutes,urgency,fatigue]",rows);
         var result = ai.prioritize(uid,q.mode,facts);

@@ -89,7 +89,7 @@ public class FatigueService {
         ZoneId zone = userZone(userId);
         Map<String, Object> profile = profileRow(userId);
         if (!trackingEnabled(profile)) return disabledDaily(userId, date, zone, profile);
-        return dailyResult(userId, date, zone, profile, number(profile.get("dataRevision"), 0L), true);
+        return dailyResult(userId, date, zone, profile, number(profile.get("dataRevision"), 0L), true, true);
     }
 
     @Transactional
@@ -524,6 +524,11 @@ public class FatigueService {
         result.put("timezone", zone.getId());
         result.put("summary", summary);
         result.put("trend", trend);
+        LocalDate currentDay = LocalDate.now(zone);
+        if (trackingOn && !currentDay.isBefore(from) && !currentDay.isAfter(to)) {
+            result.put("dynamic", DynamicFatigue.read(jdbc,userId,currentDay,zone,capacity.doubleValue(),
+                    surveyRow(userId,currentDay),recoveries.getOrDefault(currentDay,List.of())));
+        }
         result.put("disclaimer", DISCLAIMER);
         return result;
     }
@@ -719,6 +724,7 @@ public class FatigueService {
         } else {
             jdbc.update(updateSql, updateArgs);
         }
+        jdbc.update("update fatigue_survey set rated_at_ms=? where user_id=? and local_date=?", System.currentTimeMillis(), userId, localDate);
         jdbc.update("delete from fatigue_survey_skip where user_id=? and local_date=?", userId, localDate);
         jdbc.update("update user_fatigue_profile set survey_snoozed_until=null,survey_skipped_date=case when survey_skipped_date=? then null else survey_skipped_date end,updated_at=utc_timestamp() where user_id=?",
                 localDate, userId);
@@ -777,7 +783,7 @@ public class FatigueService {
         String requestedBand = req == null ? "" : Objects.toString(req.get("thresholdBand"), "");
         String band = alertSeverity(requestedBand) > 0 ? requestedBand : highestBand(
                 alertBand((int) number(daily.get("predictedScore"), 0)),
-                alertBand((int) number(daily.get("actualLoadScore"), 0)));
+                alertBand((int) number(daily.get("dynamicScore"), 0)));
         if (band == null) band = "tired";
         jdbc.update("update user_fatigue_profile set alert_suppressed_date=?,alert_suppressed_band=?,updated_at=utc_timestamp() where user_id=?",
                 today, band, userId);
@@ -920,7 +926,7 @@ public class FatigueService {
             Map<String, Object> profile = profileRow(userId);
             if (!trackingEnabled(profile) || isQuietTime(userId, localTime)) continue;
             Map<String, Object> daily = daily(userId, date);
-            int actualScore = (int) number(daily.get("actualLoadScore"), 0);
+            int actualScore = (int) number(daily.get("dynamicScore"), 0);
             if (createFatigueAlert(userId, date, "actual", actualScore, daily, profile, now)) created++;
             int planScore = (int) number(daily.get("predictedScore"), 0);
             if (createFatigueAlert(userId, date, "plan", planScore, daily, profile, now)) created++;
@@ -1066,7 +1072,9 @@ public class FatigueService {
         List<Integer> scores = jdbc.query("select predicted_score from fatigue_daily_summary where user_id=? and local_date between ? and ?",
                 (rs,i)->rs.getInt(1),userId,date.minusDays(2),date);
         boolean suggestBreak = breaks == 0 && scores.size() == 3 && scores.stream().mapToInt(Integer::intValue).sum() >= 210;
-        return Map.of("highLoad",number(today.get("predictedScore"),0)>=70,"prioritizeBreak",suggestBreak,
+        int current = (int)number(today.get("dynamicScore"),0);
+        return Map.of("highLoad",number(today.get("predictedScore"),0)>=70,"prioritizeBreak",suggestBreak || current>=70,
+                "currentFatigue",thresholdBand(current),
                 "breaksTaken",today.get("recoveryCount"));
     }
 
@@ -1087,8 +1095,39 @@ public class FatigueService {
             throw new BusinessException(400,"请选择恢复活动，仅可补记今天或昨天");
         if (!(body.get("minutes") instanceof Integer minutes) || minutes<1 || minutes>1440)
             throw new BusinessException(400,"时长需为 1 至 1440 分钟的整数");
-        jdbc.update("insert into fatigue_recovery(user_id,local_date,recovery_type,minutes) values(?,?,?,?)",userId,date,type,minutes);
+        Long occurred = null;
+        String time = Objects.toString(body.get("time"), "");
+        if (!time.isBlank()) {
+            try {
+                var at = date.atTime(LocalTime.parse(time)).atZone(userZone(userId));
+                if (at.toInstant().isAfter(Instant.now())) throw new BusinessException(400,"恢复时间不能晚于当前时间");
+                occurred = at.toInstant().toEpochMilli();
+            } catch (DateTimeException e) {
+                throw new BusinessException(400,"请选择有效的恢复时间");
+            }
+        }
+        String key = Objects.toString(body.get("requestKey"),null);
+        if (key!=null && !key.matches("[a-zA-Z0-9_-]{8,64}")) throw new BusinessException(400,"无效的请求标识");
+        try {
+            jdbc.update("insert into fatigue_recovery(user_id,local_date,recovery_type,minutes,occurred_ms,request_key) values(?,?,?,?,?,?)",
+                    userId,date,type,minutes,occurred,key);
+        } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+            if (key==null) throw duplicate;
+        }
         return daily(userId,date);
+    }
+
+    @Transactional
+    public boolean recoveryFeedback(long userId, String source, long id, String value) {
+        if (!Set.of("", "better", "some", "same", "worse").contains(value)) throw new BusinessException(400,"请选择有效的恢复感受");
+        String feedback = value.isEmpty() ? null : value;
+        int changed = switch (source) {
+            case "schedule" -> jdbc.update("update schedule set recovery_feedback=? where id=? and user_id=? and deleted_at is null and recovery_type is not null and status='completed'",feedback,id,userId);
+            case "manual" -> jdbc.update("update fatigue_recovery set recovery_feedback=? where id=? and user_id=? and deleted_at is null",feedback,id,userId);
+            default -> 0;
+        };
+        if(changed==0)throw new BusinessException(404,"未找到恢复记录");
+        return true;
     }
 
     @Transactional
@@ -1100,6 +1139,11 @@ public class FatigueService {
 
     private Map<String, Object> dailyResult(long userId, LocalDate date, ZoneId zone,
                                             Map<String, Object> profile, long revision, boolean persist) {
+        return dailyResult(userId,date,zone,profile,revision,persist,false);
+    }
+
+    private Map<String, Object> dailyResult(long userId, LocalDate date, ZoneId zone,
+                                            Map<String, Object> profile, long revision, boolean persist, boolean includeDynamic) {
         List<Map<String, Object>> schedules = schedulesForUser(userId);
         Map<Integer, BigDecimal> currentWeights = weights(profile);
         BigDecimal planned = BigDecimal.ZERO;
@@ -1188,7 +1232,8 @@ public class FatigueService {
         result.put("limitScore", FatigueModelCalibrator.LIMIT_SCORE);
         result.put("capacity75", scale(capacity));
         result.put("level", thresholdBand(predicted));
-        addRecovery(result, Recovery.entries(jdbc,userId,zone,date,date), capacity);
+        var recoveries = Recovery.entries(jdbc,userId,zone,date,date);
+        addRecovery(result, recoveries, capacity);
         result.put("actualLoadScore", actualLoadScore);
         result.put("actualLevel", thresholdBand(actualLoadScore));
         result.put("modelStage", profile.get("modelStage"));
@@ -1199,6 +1244,11 @@ public class FatigueService {
         result.put("topContributors", contributors.stream().limit(5).toList());
         result.put("topCompletedContributors", completedContributors.stream().limit(5).toList());
         Map<String, Object> survey = surveyRow(userId, date);
+        if (includeDynamic) {
+            var state = DynamicFatigue.read(jdbc,userId,date,zone,capacity.doubleValue(),survey,recoveries);
+            result.put("dynamic",state);
+            result.put("dynamicScore",state.score());
+        }
         result.put("survey", survey == null ? Map.of() : survey);
         result.put("disclaimer", DISCLAIMER);
         return result;
@@ -1273,12 +1323,11 @@ public class FatigueService {
             return false;
         }
         String type = "actual".equals(sourceType) ? "fatigue_actual_warning" : "fatigue_plan_warning";
-        String title = "actual".equals(sourceType) ? "已完成日程负荷提醒" : "个人日程预计负荷提醒";
+        String title = "actual".equals(sourceType) ? "当前疲劳提醒" : "个人日程预计负荷提醒";
         String baseContent = "actual".equals(sourceType)
-                ? "你今天已完成的个人日程累计负荷约为 " + score + " 分，可以考虑休息一会儿再继续。"
+                ? "当前动态疲劳约为 " + score + " 分，可以考虑休息一会儿再继续。"
                 : "今天的个人日程预计负荷约为 " + score + " 分，建议检查安排并预留休息时间。";
-        String contributorText = contributorText(daily.get("actual".equals(sourceType)
-                ? "topCompletedContributors" : "topContributors"));
+        String contributorText = "actual".equals(sourceType) ? "" : contributorText(daily.get("topContributors"));
         String content = baseContent
                 + (contributorText.isBlank() ? "" : "主要来源：" + contributorText + "。")
                 + "模型阶段：" + modelStageLabel(Objects.toString(profile.get("modelStage"), "default"))
@@ -1621,7 +1670,7 @@ public class FatigueService {
     }
 
     private Map<String, Object> surveyRow(long userId, LocalDate date) {
-        List<Map<String, Object>> rows = jdbc.query("select local_date localDate,timezone_snapshot timezone,score,external_factor_level externalFactorLevel,external_factor_tags externalFactorTags,completed_load_snapshot completedLoadSnapshot,weights_snapshot weightsSnapshot,capacity_before capacityBefore,capacity_after capacityAfter,model_eligible modelEligible,ineligible_reason ineligibleReason,learning_weight learningWeight,completed_level_counts completedLevelCounts,algorithm_version algorithmVersion,submitted_at submittedAt,updated_at updatedAt from fatigue_survey where user_id=? and local_date=?",
+        List<Map<String, Object>> rows = jdbc.query("select local_date localDate,timezone_snapshot timezone,score,external_factor_level externalFactorLevel,external_factor_tags externalFactorTags,completed_load_snapshot completedLoadSnapshot,weights_snapshot weightsSnapshot,capacity_before capacityBefore,capacity_after capacityAfter,model_eligible modelEligible,ineligible_reason ineligibleReason,learning_weight learningWeight,completed_level_counts completedLevelCounts,algorithm_version algorithmVersion,submitted_at submittedAt,updated_at updatedAt,rated_at_ms ratedAtMs from fatigue_survey where user_id=? and local_date=?",
                 (rs, i) -> {
                     Map<String, Object> row = new LinkedHashMap<>();
                     row.put("localDate", String.valueOf(rs.getDate("localDate")));
@@ -1640,6 +1689,8 @@ public class FatigueService {
                     row.put("learningWeight", rs.getBigDecimal("learningWeight"));
                     row.put("completedLevelCounts", readLevelCounts(rs.getString("completedLevelCounts")));
                     row.put("algorithmVersion", rs.getInt("algorithmVersion"));
+                    Long ratedAt = rs.getObject("ratedAtMs",Long.class);
+                    row.put("ratedAtMs", ratedAt != null ? ratedAt : rs.getTimestamp("submittedAt").getTime());
                     row.put("submittedAt", iso(rs.getTimestamp("submittedAt")));
                     row.put("updatedAt", iso(rs.getTimestamp("updatedAt")));
                     return row;

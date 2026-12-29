@@ -131,7 +131,7 @@ public class AiService {
 
     public Map<String, Object> dailyPlan(long userId, boolean recordUsage) {
         String context = dailyContext(userId);
-        return suggest(userId, "daily_plan", context, "Return JSON only: {\"suggestion\":\"\"}. The suggestion must be written in Chinese. Respect recovery appointments. When prioritizeBreak is true, put a rest suggestion first. When load is high, suggest a break and lighter work. Never subtract recovery from workload or change appointments. Give a concise daily plan using only this user's items:\n", recordUsage);
+        return suggest(userId, "daily_plan", context, "Return JSON only: {\"suggestion\":\"\"}. The suggestion must be written in Chinese. Respect recovery appointments. Use currentFatigue for the next task and highLoad for the full day. When prioritizeBreak is true, put a rest suggestion first. When load is high, suggest a break and lighter work. Never subtract recovery from workload or change appointments. Give a concise daily plan using only this user's items:\n", recordUsage);
     }
 
     public Map<String, Object> optimizeTaskDescription(long userId, String text, boolean recordUsage) {

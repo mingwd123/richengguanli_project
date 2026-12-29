@@ -77,11 +77,14 @@ class TeamTaskCompletedFatigueTests {
         BigDecimal weight = decimal(original.get("completedFatigueWeight"));
         LocalDate day = LocalDate.now(USER_ZONE);
         assertThat(decimal(fatigueService.daily(member, day), "teamCompletedLoad")).isEqualByComparingTo("0");
-        assertThat(decimal(fatigueService.daily(member, day), "completedLoad")).isEqualByComparingTo(weight);
+        var completed = fatigueService.daily(member, day);
+        assertThat(decimal(completed, "completedLoad")).isEqualByComparingTo(weight);
+        assertThat(completed.get("dynamicScore")).isEqualTo(completed.get("actualLoadScore"));
 
         jdbc.update("update user_fatigue_profile set level_5_weight=19 where user_id=?", member);
         schedules.setScheduleStatus(scheduleId, member, "pending");
         assertThat(decimal(fatigueService.daily(member, day), "teamCompletedLoad")).isEqualByComparingTo(weight);
+        assertThat(fatigueService.daily(member, day).get("dynamicScore")).isEqualTo(completed.get("dynamicScore"));
         schedules.setScheduleStatus(scheduleId, member, "completed");
         assertThat(schedules.requireSchedule(scheduleId, member)).containsAllEntriesOf(Map.of(
                 "completedAt", original.get("completedAt"), "completedFatigueLevel", 5, "completedFatigueWeight", weight));

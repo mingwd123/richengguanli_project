@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS fatigue_progress_event;
 DROP TABLE IF EXISTS execution_round;
 DROP TABLE IF EXISTS execution_sheet;
 DROP TABLE IF EXISTS cat_activity;

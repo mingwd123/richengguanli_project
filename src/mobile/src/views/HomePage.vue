@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DynamicSummary from '@web/components/DynamicSummary.vue'
 import PullRefresh from '@/components/PullRefresh.vue'
 import { useToast } from '@/stores/toast'
 import { useRoute, useRouter } from 'vue-router'
@@ -120,16 +121,23 @@ watch(() => auth.accessToken, token => {
   if (token) load()
   else { version++; overview.value = survey.value = profile.value = upcoming.value = null }
 })
+async function refreshFatigue(){
+  tick()
+  const day=overview.value
+  if(document.hidden || !day || !auth.accessToken)return
+  const data=await auth.authedRequest<NonNullable<TodayOverview['fatigue']>>('/fatigue/daily').catch(()=>null)
+  if(data && day===overview.value && data.localDate===day.date)day.fatigue=data
+}
 onMounted(() => {
   load()
   timer = window.setInterval(tick, 15000)
-  document.addEventListener('visibilitychange', tick)
+  document.addEventListener('visibilitychange', refreshFatigue)
 })
 onUnmounted(() => {
   version++
   clearTimeout(reactionTimer)
   clearInterval(timer)
-  document.removeEventListener('visibilitychange', tick)
+  document.removeEventListener('visibilitychange', refreshFatigue)
 })
 
 async function loadAiPlan() {
@@ -195,13 +203,14 @@ function timeOf(item: any) {
         <button class="cat" type="button" :aria-label="'摸摸'+catName" @click="react('pet'); recordPet()">
           <DaiCat alive :festival="occasion(overview.date||'')" :pose="mood.pose" :reaction="reaction" />
         </button>
-        <b>{{ !mood.enabled ? catName+'陪你' : mood.rated ? '今日自评' : '今日预计负载' }}</b>
+        <b>{{ !mood.enabled ? catName+'陪你' : mood.dynamic ? '动态疲劳' : mood.rated ? '今日自评' : '今日预计负载' }}</b>
         <h2>{{ mood.label }}</h2>
         <div v-if="mood.enabled" class="score">
           <strong>{{ mood.score ?? '—' }}</strong> / 100
           <span v-if="mood.score != null"><i :style="{width: mood.score + '%'}"/></span>
         </div>
-        <small v-if="mood.rated && mood.prediction != null">预计负载 {{ mood.prediction }} / 100</small>
+        <small v-if="mood.dynamic" class="baseline">{{mood.rated?'自评 '+mood.rating:'未自评'}} · 预计 {{mood.prediction ?? '—'}}</small>
+        <small v-else-if="mood.rated && mood.prediction != null">预计负载 {{ mood.prediction }} / 100</small>
         <p>{{ mood.tip }}</p>
         <CatHouse v-if="profile" compact :uid="profile.id" :request="auth.authedRequest" :zone="zone||'Asia/Shanghai'" :pose="mood.pose"/>
         <div class="actions">
@@ -210,6 +219,7 @@ function timeOf(item: any) {
           <router-link v-if="!mood.enabled || mood.pose === 4" to="/schedule">查看日程 ›</router-link>
         </div>
       </section>
+      <DynamicSummary v-if="mood.dynamic" :state="mood.dynamic" compact/>
       <PlanningAssistant :request="auth.authedRequest" :tired="(mood.score??0)>=70" @updated="load"/>
       <router-link v-if="next" class="next" :to="next.to">
         <b>{{ next.active ? '进行中' : '下一项' }}</b>
@@ -219,7 +229,7 @@ function timeOf(item: any) {
       <DayCompanion ref="companion" v-if="profile && overview.date" :key="profile.id + '/' + overview.date"
         :user="profile.id" :zone="zone || 'Asia/Shanghai'" :date="overview.date" :hour="hour"
         :rows="rows" :mood="mood" :profile="survey?.profile"/>
-      <span v-if="overview?.fatigue?.recoveryCount" class="recovery-badge">恢复 {{ overview.fatigue.recoveryCount }} 次 · 估算缓解 {{ overview.fatigue.reliefScore }} 分</span>
+      <span v-if="!mood.dynamic && overview?.fatigue?.recoveryCount" class="recovery-badge">恢复 {{ overview.fatigue.recoveryCount }} 次 · 估算缓解 {{ overview.fatigue.reliefScore }} 分</span>
       <button v-if="partialError" class="ghost-button" @click="load">部分数据加载失败，点击重试</button>
       <div class="heading">
         <h2>今日安排</h2>
@@ -300,6 +310,7 @@ button.next,.new {border:0;text-align:left;color:var(--text)}
 .cat svg {display:block;width:100%;height:100%;pointer-events:none}
 .actions {position:relative;width:fit-content;max-width:100%}
 .mood p {pointer-events:none}
+.baseline{display:block;max-width:51%;font-size:12px;margin-top:4px}
 .mood b,.score {color:var(--accent)}
 .mood h2 {margin:5px 0 1px;font-size:27px;letter-spacing:1px}
 .score {display:flex;align-items:baseline;gap:4px;font-size:12px}

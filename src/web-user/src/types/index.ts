@@ -526,7 +526,21 @@ export interface FatigueProfile {
   disclaimer: string
 }
 
+export interface DynamicFatigue {
+  score:number
+  rating:number|null
+  work:number
+  relief:number
+  dailyRelief:number
+  lastReason:string
+  lastChange:number
+  lastAt:number|null
+  unplaced:number
+}
+
 export interface FatigueDailySummary {
+  dynamic?: DynamicFatigue
+  dynamicScore?: number
   recoveryCount?: number
   recoveryMinutes?: number
   reliefScore?: number
@@ -662,6 +676,7 @@ export interface FatigueReportSummary {
 }
 
 export interface FatigueReport {
+  dynamic?: DynamicFatigue
   period: 'week' | 'month'
   dateFrom: string
   dateTo: string
