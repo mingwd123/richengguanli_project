@@ -812,7 +812,7 @@ public class ScheduleService {
         BigDecimal load = trackingOn ? progressLoad(dayDelta, weight) : BigDecimal.ZERO;
         saveProgressDaily(userId, scheduleId, progressDate, dayDelta, cumulative, level, weight, load);
         jdbc.update("insert into fatigue_progress_event(daily_id,occurred_ms,delta,weight) select id,?,?,? from schedule_progress_daily where schedule_id=? and user_id=? and progress_date=?",
-                System.currentTimeMillis(), delta, weight == null ? BigDecimal.ZERO : weight, scheduleId, userId, progressDate);
+                fatigueService.progressEventTime(userId, progressDate), delta, weight == null ? BigDecimal.ZERO : weight, scheduleId, userId, progressDate);
         jdbc.update("update schedule set progress_percent=? where id=? and user_id=? and deleted_at is null", cumulative, scheduleId, userId);
         LinkedHashSet<LocalDate> touched = new LinkedHashSet<>();
         touched.add(progressDate);
@@ -1028,7 +1028,7 @@ public class ScheduleService {
         }
         if (remaining.signum() > 0) {
             jdbc.update("insert into fatigue_progress_event(daily_id,occurred_ms,delta,weight) values(?,?,?,?)",
-                    id, System.currentTimeMillis(), remaining, value);
+                    id, fatigueService.progressEventTime(userId, day), remaining, value);
         }
     }
 

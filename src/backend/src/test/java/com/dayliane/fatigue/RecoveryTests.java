@@ -6,6 +6,7 @@ import com.dayliane.schedule.ScheduleService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.*;
@@ -19,6 +20,7 @@ class RecoveryTests {
     @Autowired AuthService auth;
     @Autowired ScheduleService schedules;
     @Autowired FatigueService fatigue;
+    @Autowired JdbcTemplate jdbc;
 
     @Test void recoveryIsReversibleAndDoesNotAddLoad() {
         long uid=auth.register("15109099921","Abc12345","Recovery","Asia/Shanghai");
@@ -81,8 +83,14 @@ class RecoveryTests {
                 "deadlineTime",Instant.now().plusSeconds(3600).toString(),"progressTrackingEnabled",true)).get("id")).longValue();
         schedules.submitScheduleProgress(id,uid,Map.of("cumulativeProgress",50,"fatigueLevel",3));
         fatigue.submitSurvey(uid,Map.of("score",40));
+        // Simulate a clock that has not caught up with the preceding rating.
+        long boundary = System.currentTimeMillis() + 60_000;
+        jdbc.update("update fatigue_survey set rated_at_ms=? where user_id=?", boundary, uid);
+        assertThat(fatigue.progressEventTime(uid, LocalDate.now(ZoneOffset.UTC))).isEqualTo(boundary + 1);
         schedules.submitScheduleProgress(id,uid,Map.of("cumulativeProgress",100,"fatigueLevel",3));
         assertThat(fatigue.daily(uid)).containsEntry("dynamicScore",46);
+        fatigue.submitSurvey(uid,Map.of("score",55));
+        assertThat(fatigue.daily(uid)).containsEntry("dynamicScore",55);
     }
 
     @Test void replaysInOrderWithClampingAndNoResetOfDailyDecay() {

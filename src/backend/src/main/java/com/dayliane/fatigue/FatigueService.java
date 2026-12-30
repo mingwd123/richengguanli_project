@@ -190,6 +190,15 @@ public class FatigueService {
         return scale(weights(profileRow(userId)).getOrDefault(level, BigDecimal.valueOf(defaultWeight(level))));
     }
 
+    // Progress submitted after a rating must sort after it even within one clock tick.
+    public long progressEventTime(long userId, LocalDate day) {
+        Long rating = jdbc.queryForObject(
+                "select max(rated_at_ms) from fatigue_survey where user_id=? and local_date=?",
+                Long.class, userId, day);
+        long now = System.currentTimeMillis();
+        return rating == null ? now : Math.max(now, rating + 1);
+    }
+
     @Transactional
     public boolean trackingEnabledFor(long userId) {
         ensureProfile(userId);
@@ -724,7 +733,14 @@ public class FatigueService {
         } else {
             jdbc.update(updateSql, updateArgs);
         }
-        jdbc.update("update fatigue_survey set rated_at_ms=? where user_id=? and local_date=?", System.currentTimeMillis(), userId, localDate);
+        // A later rating absorbs every progress event already visible for this user/day.
+        Long latestProgress = jdbc.queryForObject("""
+                select max(e.occurred_ms) from schedule_progress_daily p
+                join fatigue_progress_event e on e.daily_id=p.id
+                where p.user_id=? and p.progress_date=?
+                """, Long.class, userId, localDate);
+        long ratedAt = Math.max(System.currentTimeMillis(), latestProgress == null ? 0 : latestProgress);
+        jdbc.update("update fatigue_survey set rated_at_ms=? where user_id=? and local_date=?", ratedAt, userId, localDate);
         jdbc.update("delete from fatigue_survey_skip where user_id=? and local_date=?", userId, localDate);
         jdbc.update("update user_fatigue_profile set survey_snoozed_until=null,survey_skipped_date=case when survey_skipped_date=? then null else survey_skipped_date end,updated_at=utc_timestamp() where user_id=?",
                 localDate, userId);
