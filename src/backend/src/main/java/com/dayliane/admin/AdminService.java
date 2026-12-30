@@ -177,7 +177,7 @@ public class AdminService {
             byId.put(longValue(user.get("id")), user);
         }
         List<Object> args = new ArrayList<>(byId.keySet());
-        args.add(Timestamp.valueOf(LocalDate.now(ZoneOffset.UTC).minusDays(6).atStartOfDay()));
+        args.add(LocalDate.now(ZoneOffset.UTC).minusDays(6).atStartOfDay());
         jdbc.query("select user_id,count(*) total,max(case when risk_level='high' then 2 else 1 end) severity "
                         + "from security_event where user_id in (" + String.join(",", Collections.nCopies(users.size(), "?"))
                         + ") and created_at>=? and event_type in ('login_failure','login_success') "

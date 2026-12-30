@@ -12,6 +12,7 @@ import java.math.RoundingMode;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -56,7 +57,7 @@ public class AdminAnalyticsService {
             result.put("basis", "completion: personal completed-load user-days, current enabled settings; skipped days included; "
                     + "high load: persisted personal summary / current capacity75, excludes team load");
         }
-        if ("ops".equals(group)) result.put("trackingStartedAt", trackingStartedAt().toInstant().toString());
+        if ("ops".equals(group)) result.put("trackingStartedAt", trackingStartedAt().toInstant(ZoneOffset.UTC).toString());
         if ("ai".equals(group)) result.put("currency", "CNY");
         return result;
     }
@@ -149,10 +150,10 @@ public class AdminAnalyticsService {
         Map<LocalDate, Set<Long>> cohorts = new HashMap<>();
         jdbc.query("select id,created_at from `user` where created_at>=? and created_at<?",
                 (org.springframework.jdbc.core.RowCallbackHandler) rs -> cohorts
-                        .computeIfAbsent(rs.getTimestamp(2).toLocalDateTime().toLocalDate(), ignored -> new HashSet<>())
+                        .computeIfAbsent(rs.getObject(2, LocalDateTime.class).toLocalDate(), ignored -> new HashSet<>())
                         .add(rs.getLong(1)), range.start(), range.end());
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
-        LocalDate firstFullDay = trackingStartedAt().toLocalDateTime().toLocalDate().plusDays(1);
+        LocalDate firstFullDay = trackingStartedAt().toLocalDate().plusDays(1);
         List<Map<String, Object>> items = new ArrayList<>();
         for (LocalDate day = range.from(); !day.isAfter(range.to()); day = day.plusDays(1)) {
             Set<Long> cohort = cohorts.getOrDefault(day, Set.of());
@@ -265,7 +266,7 @@ public class AdminAnalyticsService {
         result.put("total", total);
         result.put("page", page);
         result.put("size", size);
-        result.put("trackingStartedAt", trackingStartedAt().toInstant().toString());
+        result.put("trackingStartedAt", trackingStartedAt().toInstant(ZoneOffset.UTC).toString());
         return result;
     }
 
@@ -282,7 +283,7 @@ public class AdminAnalyticsService {
         List<Map<String, Object>> items = query(grouped + " order by registrations desc,date desc,ip_segment limit ? offset ?",
                 range.start(), range.end(), size, (page - 1) * size);
         Map<String, Object> result = result(range, items);
-        result.put("trackingStartedAt", trackingStartedAt().toInstant().toString());
+        result.put("trackingStartedAt", trackingStartedAt().toInstant(ZoneOffset.UTC).toString());
         result.put("total", jdbc.queryForObject("select count(*) from (" + grouped + ") grouped", Long.class, range.start(), range.end()));
         result.put("summary", query("select sum(registrations) registrations,sum(case when registrations>=10 then 1 else 0 end) high_risk_sources "
                 + "from (" + grouped + ") grouped", range.start(), range.end()).get(0));
@@ -301,8 +302,8 @@ public class AdminAnalyticsService {
         return result;
     }
 
-    private Timestamp trackingStartedAt() {
-        return jdbc.queryForObject("select started_at from admin_analytics_state where id=1", Timestamp.class);
+    private LocalDateTime trackingStartedAt() {
+        return jdbc.queryForObject("select started_at from admin_analytics_state where id=1", LocalDateTime.class);
     }
 
     List<Map<String, Object>> query(String sql, Object... args) {
@@ -310,7 +311,10 @@ public class AdminAnalyticsService {
             Map<String, Object> row = new LinkedHashMap<>();
             for (int i = 1; i <= rs.getMetaData().getColumnCount(); i++) {
                 Object value = rs.getObject(i);
-                if (value instanceof Timestamp timestamp) value = timestamp.toLocalDateTime().atOffset(ZoneOffset.UTC).toString();
+                // MySQL DATETIME and H2 TIMESTAMP both contain UTC wall time.
+                if (value instanceof Timestamp || value instanceof LocalDateTime) {
+                    value = rs.getObject(i, LocalDateTime.class).toInstant(ZoneOffset.UTC).toString();
+                }
                 if (value instanceof Date date) value = date.toString();
                 if (value instanceof byte[] bytes) value = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
                 row.put(JdbcUtils.convertUnderscoreNameToPropertyName(rs.getMetaData().getColumnLabel(i)), value);
